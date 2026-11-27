@@ -144,6 +144,9 @@ Verifies a Groth16 proof either **locally** (using the Soroban `29.0.1` host sim
 # Local verification (requires --vk):
 astrolabe verify --proof <PATH> --public <PATH> --vk <PATH>
 
+# Local verification from a unified Noir bundle:
+astrolabe verify --toolchain noir --bundle <PATH>
+
 # On-chain verification (requires --contract-id):
 astrolabe verify --proof <PATH> --public <PATH> --contract-id <CONTRACT_ID> [OPTIONS]
 ```
@@ -152,8 +155,11 @@ astrolabe verify --proof <PATH> --public <PATH> --contract-id <CONTRACT_ID> [OPT
 
 | Flag | Type | Default | Description |
 | ---- | ---- | ------- | ----------- |
-| `--proof <PATH>` | `PathBuf` | *(required)* | Path to proof (`proof.json`, `.astr`, `.hex`, or canonical JSON) |
-| `--public <PATH>` | `PathBuf` | *(required)* | Path to public inputs (`public.json`, `.astr`, `.hex`, or canonical JSON) |
+| `--toolchain <SOURCE>` | `ArtifactSource` | `auto` | Source proving toolchain: `auto`, `snarkjs`, `noir`, or `risc0` |
+| `--bundle <PATH>` | `PathBuf` | — | Path to unified Noir bundle JSON or RISC Zero receipt JSON |
+| `--risc0-mapping <MODE>` | `Risc0Mapping` | `limb16` | RISC Zero public input mapping mode: `limb16` (4 scalars) or `direct` (2 scalars) |
+| `--proof <PATH>` | `PathBuf` | — | Path to proof (`proof.json`, `.astr`, `.hex`, or canonical JSON); required unless `--bundle` is provided |
+| `--public <PATH>` | `PathBuf` | — | Path to public inputs (`public.json`, `.astr`, `.hex`, or canonical JSON); required unless `--bundle` is provided |
 | `--vk <PATH>` | `PathBuf` | — | Path to verification key for local host simulation |
 | `--contract-id <ID>` | `String` | — | Deployed Soroban contract address (`C...`) for on-chain verification |
 | `--network <NET>` | `String` | `testnet` | Stellar network name (`testnet`, `futurenet`, `standalone`, `mainnet`) |
@@ -195,16 +201,21 @@ Simulates Groth16 proof verification inside the local Soroban host (`soroban-env
 
 ```bash
 astrolabe profile --vk <PATH> --proof <PATH> --public <PATH> [OPTIONS]
+astrolabe profile --source noir --bundle <PATH> [OPTIONS]
 ```
 
 ### Options
 
 | Flag | Type | Default | Description |
 | ---- | ---- | ------- | ----------- |
-| `--vk <PATH>` | `PathBuf` | *(required)* | Path to verification key (`verification_key.json`, `.astr`, `.hex`, or canonical JSON) |
-| `--proof <PATH>` | `PathBuf` | *(required)* | Path to proof (`proof.json`, `.astr`, `.hex`, or canonical JSON) |
-| `--public <PATH>` | `PathBuf` | *(required)* | Path to public inputs (`public.json`, `.astr`, `.hex`, or canonical JSON) |
+| `--source <SOURCE>` | `ArtifactSource` | `auto` | Source proving toolchain: `auto`, `snarkjs`, `noir`, or `risc0` |
+| `--bundle <PATH>` | `PathBuf` | — | Path to unified Noir bundle JSON or RISC Zero receipt JSON |
+| `--risc0-mapping <MODE>` | `Risc0Mapping` | `limb16` | RISC Zero public input mapping mode: `limb16` (4 scalars) or `direct` (2 scalars) |
+| `--vk <PATH>` | `PathBuf` | — | Path to verification key (`verification_key.json`, `.astr`, `.hex`, or canonical JSON); required unless `--bundle` is provided |
+| `--proof <PATH>` | `PathBuf` | — | Path to proof (`proof.json`, `.astr`, `.hex`, or canonical JSON); required unless `--bundle` is provided |
+| `--public <PATH>` | `PathBuf` | — | Path to public inputs (`public.json`, `.astr`, `.hex`, or canonical JSON); required unless `--bundle` is provided |
 | `--wasm <PATH>` | `PathBuf` | — | Optional path to compiled contract `.wasm` binary to check against the 64 KiB size threshold |
+| `--compare-msm` | `bool` | `false` | Benchmark iterative `g1_mul` + `g1_add` vs `bn254_g1_msm` side by side |
 | `--json` | `bool` | `false` | Emit structured JSON report (`ProfileReport`) for CI and automation |
 
 ### Examples

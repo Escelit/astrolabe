@@ -17,6 +17,7 @@ Astrolabe is developed in small, verifiable phases. Every phase is gated by conf
 | **Phase 6** | End-to-End Example & Documentation | **Complete** | [`examples/circom-multiplier`](../examples/circom-multiplier/README.md), user-facing documentation suite (`quickstart`, `concepts`, `cli-reference`, `format-reference`, `troubleshooting`), and compatibility matrix. |
 | **Phase 7** | Hardening & v1.0.0 Release | **Complete** | Full security review of all hotspots ([`docs/security-review.md`](security-review.md)), continuous fuzzing suite (`cargo-fuzz` & property tests), parser recursion limits, spec promoted to `1.0`, and `v1.0.0` release. |
 | **Phase 8** | Multi-Toolchain Adapters, Profiler & Templates (`v1.1.0`) | **Complete** | Noir Groth16 adapter (`astrolabe_core::noir` & `astrolabe-ts`), RISC Zero Groth16 adapter (`astrolabe_core::risc0` & `astrolabe-ts` with `#![no_std]` SHA-256), `astrolabe profile` cost profiler, ZK application contract templates (`MerkleMembershipContract`, `PrivateVoteContract`, `NullifierClaimContract`), and GitHub CI Action (`.github/actions/verify-artifacts`). |
+| **Phase 9** | MSM Threshold Tuning, Pre-Host Guards & SDK Polish | **Complete** | Empirical `bn254_g1_msm` crossover (`G1_MSM_THRESHOLD = 2`), `IcStrategy` auto-dispatch, `verify_groth16_struct`, pre-host G1 on-curve checks, template VK rotation & admin transfer, `verify`/`profile` bundle & `--compare-msm` support, 0-public-input support, and TypeScript Soroban invoke formatters. |
 
 ---
 
@@ -24,4 +25,3 @@ Astrolabe is developed in small, verifiable phases. Every phase is gated by conf
 
 1. **Additional Curves:** BLS12-381 (`CurveId` `0x02` reserved in `spec/spec.md` Section 5).
 2. **Additional Proof Systems:** PLONK (`0x02`) and UltraHonk (`0x03`) verifiers as Soroban host support evolves.
-3. **Multi-Scalar Multiplication (`bn254_g1_msm`) Threshold Tuning:** Automatic dispatch between iterative `g1_mul` + `g1_add` and `bn254_g1_msm` for circuits with high public-input counts.
