@@ -110,6 +110,22 @@ fn test_merkle_membership_contract_lifecycle() {
     assert_eq!(client.get_root(), wrong_root);
     client.set_vk(&admin, &vk_bytes);
     assert_eq!(client.get_vk(), vk_bytes);
+
+    // 5. Admin query, unauthorized rejection, and admin transfer
+    assert_eq!(client.get_admin(), admin);
+    let stranger = Address::generate(&env);
+    assert_eq!(
+        client.try_set_root(&stranger, &root),
+        Err(Ok(VerifierError::Unsupported))
+    );
+    let new_admin = Address::generate(&env);
+    client.transfer_admin(&admin, &new_admin);
+    assert_eq!(client.get_admin(), new_admin);
+    assert_eq!(
+        client.try_set_vk(&admin, &vk_bytes),
+        Err(Ok(VerifierError::Unsupported))
+    );
+    client.set_vk(&new_admin, &vk_bytes);
 }
 
 #[test]
@@ -162,10 +178,21 @@ fn test_private_vote_nullifier_replay_protection() {
     assert_eq!(replay_res, Err(Ok(VerifierError::InvalidProof)));
     assert_eq!(client.get_tally(&option), 1);
 
-    // 4. Admin can rotate voter_root
+    // 4. Admin can rotate voter_root, rotate VK, and transfer admin
     let next_root = BytesN::from_array(&env, &[0x09u8; 32]);
     client.set_voter_root(&admin, &next_root);
     assert_eq!(client.get_voter_root(), next_root);
+    client.set_vk(&admin, &vk_bytes);
+    assert_eq!(client.get_vk(), vk_bytes);
+    assert_eq!(client.get_admin(), admin);
+    let new_admin = Address::generate(&env);
+    client.transfer_admin(&admin, &new_admin);
+    assert_eq!(client.get_admin(), new_admin);
+    assert_eq!(
+        client.try_set_vk(&admin, &vk_bytes),
+        Err(Ok(VerifierError::Unsupported))
+    );
+    client.set_vk(&new_admin, &vk_bytes);
 }
 
 #[test]
@@ -212,8 +239,19 @@ fn test_nullifier_claim_contract_lifecycle() {
     let replay_res = client.try_claim(&proof_bytes, &nullifier, &recipient, &amount);
     assert_eq!(replay_res, Err(Ok(VerifierError::InvalidProof)));
 
-    // 4. Admin can update claim_root
+    // 4. Admin can update claim_root, rotate VK, and transfer admin
     let new_root = BytesN::from_array(&env, &[0x0au8; 32]);
     client.set_claim_root(&admin, &new_root);
     assert_eq!(client.get_claim_root(), new_root);
+    client.set_vk(&admin, &vk_bytes);
+    assert_eq!(client.get_vk(), vk_bytes);
+    assert_eq!(client.get_admin(), admin);
+    let new_admin = Address::generate(&env);
+    client.transfer_admin(&admin, &new_admin);
+    assert_eq!(client.get_admin(), new_admin);
+    assert_eq!(
+        client.try_set_claim_root(&admin, &claim_root),
+        Err(Ok(VerifierError::Unsupported))
+    );
+    client.set_claim_root(&new_admin, &claim_root);
 }

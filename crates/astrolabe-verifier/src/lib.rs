@@ -104,6 +104,28 @@ const STORAGE_KEY_ADMIN: Symbol = symbol_short!("admin");
 #[cfg(any(not(target_family = "wasm"), feature = "stored-contract"))]
 const STORAGE_KEY_VK: Symbol = symbol_short!("vk");
 
+#[cfg(any(not(target_family = "wasm"), feature = "stored-contract"))]
+pub(crate) fn require_admin(env: &Env, admin: &Address) -> Result<(), VerifierError> {
+    admin.require_auth();
+    let stored_admin: Address = env
+        .storage()
+        .instance()
+        .get(&STORAGE_KEY_ADMIN)
+        .ok_or(VerifierError::Unsupported)?;
+    if *admin != stored_admin {
+        return Err(VerifierError::Unsupported);
+    }
+    Ok(())
+}
+
+#[cfg(any(not(target_family = "wasm"), feature = "stored-contract"))]
+pub(crate) fn read_admin(env: &Env) -> Result<Address, VerifierError> {
+    env.storage()
+        .instance()
+        .get(&STORAGE_KEY_ADMIN)
+        .ok_or(VerifierError::Unsupported)
+}
+
 fn is_all_zero(buf: &[u8]) -> bool {
     for &b in buf {
         if b != 0 {
@@ -512,17 +534,25 @@ impl StoredVkVerifierContract {
 
     /// Updates the stored verification key. Requires admin authorization.
     pub fn set_vk(env: Env, admin: Address, vk: Bytes) -> Result<(), VerifierError> {
-        admin.require_auth();
-        let stored_admin: Address = env
-            .storage()
-            .instance()
-            .get(&STORAGE_KEY_ADMIN)
-            .ok_or(VerifierError::Unsupported)?;
-        if admin != stored_admin {
-            return Err(VerifierError::Unsupported);
-        }
+        require_admin(&env, &admin)?;
         let _parsed = parse_vk(&env, &vk)?;
         env.storage().instance().set(&STORAGE_KEY_VK, &vk);
+        Ok(())
+    }
+
+    /// Returns the currently stored admin address.
+    pub fn get_admin(env: Env) -> Result<Address, VerifierError> {
+        read_admin(&env)
+    }
+
+    /// Transfers contract admin privileges to `new_admin`. Requires current admin authorization.
+    pub fn transfer_admin(
+        env: Env,
+        admin: Address,
+        new_admin: Address,
+    ) -> Result<(), VerifierError> {
+        require_admin(&env, &admin)?;
+        env.storage().instance().set(&STORAGE_KEY_ADMIN, &new_admin);
         Ok(())
     }
 

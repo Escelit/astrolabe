@@ -7,7 +7,7 @@
 
 #![cfg(any(not(target_family = "wasm"), feature = "stored-contract"))]
 
-use crate::{parse_vk, verify_groth16_bytes, VerifierError};
+use crate::{parse_vk, read_admin, require_admin, verify_groth16_bytes, VerifierError};
 use soroban_sdk::{
     contract, contractimpl, contracttype, symbol_short, Address, Bytes, BytesN, Env, Symbol, Vec,
 };
@@ -60,15 +60,7 @@ impl MerkleMembershipContract {
 
     /// Updates the authorized Merkle root. Requires admin authorization.
     pub fn set_root(env: Env, admin: Address, new_root: BytesN<32>) -> Result<(), VerifierError> {
-        admin.require_auth();
-        let stored_admin: Address = env
-            .storage()
-            .instance()
-            .get(&STORAGE_KEY_ADMIN)
-            .ok_or(VerifierError::Unsupported)?;
-        if admin != stored_admin {
-            return Err(VerifierError::Unsupported);
-        }
+        require_admin(&env, &admin)?;
         env.storage().instance().set(&STORAGE_KEY_ROOT, &new_root);
         Ok(())
     }
@@ -83,17 +75,25 @@ impl MerkleMembershipContract {
 
     /// Updates the stored verification key. Requires admin authorization.
     pub fn set_vk(env: Env, admin: Address, vk: Bytes) -> Result<(), VerifierError> {
-        admin.require_auth();
-        let stored_admin: Address = env
-            .storage()
-            .instance()
-            .get(&STORAGE_KEY_ADMIN)
-            .ok_or(VerifierError::Unsupported)?;
-        if admin != stored_admin {
-            return Err(VerifierError::Unsupported);
-        }
+        require_admin(&env, &admin)?;
         let _parsed = parse_vk(&env, &vk)?;
         env.storage().instance().set(&STORAGE_KEY_VK, &vk);
+        Ok(())
+    }
+
+    /// Returns the currently stored admin address.
+    pub fn get_admin(env: Env) -> Result<Address, VerifierError> {
+        read_admin(&env)
+    }
+
+    /// Transfers contract admin privileges to `new_admin`. Requires current admin authorization.
+    pub fn transfer_admin(
+        env: Env,
+        admin: Address,
+        new_admin: Address,
+    ) -> Result<(), VerifierError> {
+        require_admin(&env, &admin)?;
+        env.storage().instance().set(&STORAGE_KEY_ADMIN, &new_admin);
         Ok(())
     }
 
@@ -222,16 +222,32 @@ impl PrivateVoteContract {
         admin: Address,
         voter_root: BytesN<32>,
     ) -> Result<(), VerifierError> {
-        admin.require_auth();
-        let stored_admin: Address = env
-            .storage()
-            .instance()
-            .get(&STORAGE_KEY_ADMIN)
-            .ok_or(VerifierError::Unsupported)?;
-        if admin != stored_admin {
-            return Err(VerifierError::Unsupported);
-        }
+        require_admin(&env, &admin)?;
         env.storage().instance().set(&STORAGE_KEY_ROOT, &voter_root);
+        Ok(())
+    }
+
+    /// Updates the stored verification key. Requires admin authorization.
+    pub fn set_vk(env: Env, admin: Address, vk: Bytes) -> Result<(), VerifierError> {
+        require_admin(&env, &admin)?;
+        let _parsed = parse_vk(&env, &vk)?;
+        env.storage().instance().set(&STORAGE_KEY_VK, &vk);
+        Ok(())
+    }
+
+    /// Returns the currently stored admin address.
+    pub fn get_admin(env: Env) -> Result<Address, VerifierError> {
+        read_admin(&env)
+    }
+
+    /// Transfers contract admin privileges to `new_admin`. Requires current admin authorization.
+    pub fn transfer_admin(
+        env: Env,
+        admin: Address,
+        new_admin: Address,
+    ) -> Result<(), VerifierError> {
+        require_admin(&env, &admin)?;
+        env.storage().instance().set(&STORAGE_KEY_ADMIN, &new_admin);
         Ok(())
     }
 
@@ -353,16 +369,32 @@ impl NullifierClaimContract {
         admin: Address,
         claim_root: BytesN<32>,
     ) -> Result<(), VerifierError> {
-        admin.require_auth();
-        let stored_admin: Address = env
-            .storage()
-            .instance()
-            .get(&STORAGE_KEY_ADMIN)
-            .ok_or(VerifierError::Unsupported)?;
-        if admin != stored_admin {
-            return Err(VerifierError::Unsupported);
-        }
+        require_admin(&env, &admin)?;
         env.storage().instance().set(&STORAGE_KEY_ROOT, &claim_root);
+        Ok(())
+    }
+
+    /// Updates the stored verification key. Requires admin authorization.
+    pub fn set_vk(env: Env, admin: Address, vk: Bytes) -> Result<(), VerifierError> {
+        require_admin(&env, &admin)?;
+        let _parsed = parse_vk(&env, &vk)?;
+        env.storage().instance().set(&STORAGE_KEY_VK, &vk);
+        Ok(())
+    }
+
+    /// Returns the currently stored admin address.
+    pub fn get_admin(env: Env) -> Result<Address, VerifierError> {
+        read_admin(&env)
+    }
+
+    /// Transfers contract admin privileges to `new_admin`. Requires current admin authorization.
+    pub fn transfer_admin(
+        env: Env,
+        admin: Address,
+        new_admin: Address,
+    ) -> Result<(), VerifierError> {
+        require_admin(&env, &admin)?;
+        env.storage().instance().set(&STORAGE_KEY_ADMIN, &new_admin);
         Ok(())
     }
 

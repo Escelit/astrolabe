@@ -131,6 +131,24 @@ fn test_stored_vk_verifier_contract_lifecycle() {
     truncated_pub.pop_back();
     let count_mismatch_res = client.try_verify(&proof_bytes, &truncated_pub);
     assert_eq!(count_mismatch_res, Err(Ok(VerifierError::PublicInputCount)));
+
+    // 10. Admin query, unauthorized rejection, and admin transfer
+    env.mock_all_auths();
+    assert_eq!(client.get_admin(), admin);
+    let stranger = Address::generate(&env);
+    assert_eq!(
+        client.try_set_vk(&stranger, &vk_bytes),
+        Err(Ok(VerifierError::Unsupported))
+    );
+    let new_admin = Address::generate(&env);
+    client.transfer_admin(&admin, &new_admin);
+    assert_eq!(client.get_admin(), new_admin);
+    // Old admin is now rejected; new admin can rotate VK
+    assert_eq!(
+        client.try_set_vk(&admin, &vk_bytes),
+        Err(Ok(VerifierError::Unsupported))
+    );
+    client.set_vk(&new_admin, &vk_bytes);
 }
 
 #[test]
