@@ -113,6 +113,14 @@ fn is_all_zero(buf: &[u8]) -> bool {
     true
 }
 
+fn has_canonical_g1_coords(arr: &[u8; 64]) -> bool {
+    let mut x = [0u8; 32];
+    let mut y = [0u8; 32];
+    x.copy_from_slice(&arr[0..32]);
+    y.copy_from_slice(&arr[32..64]);
+    x < BN254_P_BE && y < BN254_P_BE
+}
+
 fn slice_array_64(bytes: &Bytes, start: u32) -> [u8; 64] {
     let mut out = [0u8; 64];
     bytes.slice(start..start + 64).copy_into_slice(&mut out);
@@ -125,11 +133,157 @@ fn slice_array_128(bytes: &Bytes, start: u32) -> [u8; 128] {
     out
 }
 
-/// Strictly verifies a Groth16 proof against raw ACF verification key bytes.
+/// Strategy for computing the Groth16 public-input linear combination
+/// `vk_x = IC[0] + sum(s_i * IC[i + 1])` (ACF Spec Section 8 Step 2).
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+pub enum IcStrategy {
+    /// Automatically selects `Msm` when `n_public >= G1_MSM_THRESHOLD`, otherwise `Iterative`.
+    Auto,
+    /// Uses iterative `bn254_g1_mul` + `bn254_g1_add`.
+    Iterative,
+    /// Uses `bn254_g1_msm` + `bn254_g1_add`.
+    Msm,
+}
+
+/// Public-input count threshold at or above which [`IcStrategy::Auto`] dispatches
+/// to `bn254_g1_msm` instead of iterative `bn254_g1_mul` + `bn254_g1_add`.
+///
+/// Empirically measured on `soroban-env-host 29.0.1`:
+/// - `n = 1`: iterative (25.58M) < MSM (25.95M)
+/// - `n = 2`: MSM (26.28M) < iterative (26.75M), saving ~470k instructions
+/// - `n = 16`: MSM (30.99M) < iterative (43.15M), saving ~12.16M instructions
+pub const G1_MSM_THRESHOLD: u32 = 2;
+
+/// Returns `true` when `bn254_g1_msm` is preferred over iterative `g1_mul` + `g1_add`.
+#[must_use]
+pub const fn should_use_msm(n_public: u32) -> bool {
+    n_public >= G1_MSM_THRESHOLD
+}
+
+enum IcSource<'a> {
+    RawBytes(&'a Bytes),
+    StructVec(&'a Vec<BytesN<64>>),
+}
+
+impl IcSource<'_> {
+    fn get_g1(&self, env: &Env, idx: u32) -> Result<Bn254G1Affine, VerifierError> {
+        match self {
+            Self::RawBytes(vk_bytes) => {
+                let offset = 452u32
+                    .checked_add(idx.checked_mul(64).ok_or(VerifierError::BadLength)?)
+                    .ok_or(VerifierError::BadLength)?;
+                Ok(Bn254G1Affine::from_array(
+                    env,
+                    &slice_array_64(vk_bytes, offset),
+                ))
+            }
+            Self::StructVec(ic) => {
+                let pt = ic.get(idx).ok_or(VerifierError::PublicInputCount)?;
+                Ok(Bn254G1Affine::from_bytes(pt))
+            }
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn verify_groth16_inner(
+    env: &Env,
+    alpha: Bn254G1Affine,
+    beta: Bn254G2Affine,
+    gamma: Bn254G2Affine,
+    delta: Bn254G2Affine,
+    ic_source: IcSource<'_>,
+    a_arr: &[u8; 64],
+    b_arr: &[u8; 128],
+    c_arr: &[u8; 64],
+    public_inputs: &Vec<BytesN<32>>,
+    strategy: IcStrategy,
+) -> Result<bool, VerifierError> {
+    // Spec Section 8 Step 3 & Section 9 Rule 6: reject infinity A, B, or C.
+    if is_all_zero(a_arr) || is_all_zero(b_arr) || is_all_zero(c_arr) {
+        return Err(VerifierError::InvalidProof);
+    }
+
+    // Spec Section 9 Rule 2: check A and C coordinates < p before host deserialization / negation.
+    if !has_canonical_g1_coords(a_arr) || !has_canonical_g1_coords(c_arr) {
+        return Err(VerifierError::NonCanonicalField);
+    }
+
+    let bn254 = env.crypto().bn254();
+    let a_g1 = Bn254G1Affine::from_array(env, a_arr);
+    let c_g1 = Bn254G1Affine::from_array(env, c_arr);
+
+    // Spec Section 9 Rule 3: verify G1 proof points are on-curve before pairing_check.
+    if !bn254.g1_is_on_curve(&a_g1) || !bn254.g1_is_on_curve(&c_g1) {
+        return Err(VerifierError::NotOnCurve);
+    }
+
+    // Spec Section 8 Step 2: vk_x = IC[0] + sum_{i=0..n-1} s_i * IC[i + 1]
+    let mut vk_x = ic_source.get_g1(env, 0)?;
+    let n_public = public_inputs.len();
+    if n_public > 0 {
+        let use_msm = match strategy {
+            IcStrategy::Auto => should_use_msm(n_public),
+            IcStrategy::Iterative => false,
+            IcStrategy::Msm => true,
+        };
+
+        if use_msm {
+            let mut vp = Vec::new(env);
+            let mut vs = Vec::new(env);
+            let mut i = 0u32;
+            while i < n_public {
+                let sig = public_inputs
+                    .get(i)
+                    .ok_or(VerifierError::PublicInputCount)?;
+                // Spec Section 3.4: reject scalars >= r rather than reducing modulo r.
+                if sig.to_array() >= BN254_R_BE {
+                    return Err(VerifierError::NonCanonicalField);
+                }
+                vs.push_back(Bn254Fr::from_bytes(sig));
+                vp.push_back(ic_source.get_g1(env, i + 1)?);
+                i += 1;
+            }
+            let msm_sum = bn254.g1_msm(vp, vs);
+            vk_x = bn254.g1_add(&vk_x, &msm_sum);
+        } else {
+            let mut i = 0u32;
+            while i < n_public {
+                let sig = public_inputs
+                    .get(i)
+                    .ok_or(VerifierError::PublicInputCount)?;
+                // Spec Section 3.4: reject scalars >= r rather than reducing modulo r.
+                if sig.to_array() >= BN254_R_BE {
+                    return Err(VerifierError::NonCanonicalField);
+                }
+                let fr = Bn254Fr::from_bytes(sig);
+                let ic_pt = ic_source.get_g1(env, i + 1)?;
+                let term = bn254.g1_mul(&ic_pt, &fr);
+                vk_x = bn254.g1_add(&vk_x, &term);
+                i += 1;
+            }
+        }
+    }
+
+    let neg_a = -a_g1;
+    let b_g2 = Bn254G2Affine::from_array(env, b_arr);
+
+    let vp1 = vec![env, neg_a, alpha, vk_x, c_g1];
+    let vp2 = vec![env, b_g2, beta, gamma, delta];
+
+    if bn254.pairing_check(vp1, vp2) {
+        Ok(true)
+    } else {
+        Err(VerifierError::InvalidProof)
+    }
+}
+
+/// Strictly verifies a Groth16 proof against raw ACF verification key bytes
+/// using [`IcStrategy::Auto`] for public-input linear combination.
 ///
 /// Implements ACF Spec Section 8 and enforces all security checks from Spec Section 9:
 /// - Rejects degenerate (all-zero / infinity) `A`, `B`, or `C` points (`ERR_INVALID_PROOF`).
-/// - Checks `A.x < p` and `A.y < p` before guest negation (`ERR_NON_CANONICAL_FIELD`).
+/// - Checks `A` and `C` coordinates `< p` (`ERR_NON_CANONICAL_FIELD`) and on-curve (`ERR_NOT_ON_CURVE`).
 /// - Rejects public input scalars `>= r` before `Bn254Fr` conversion (`ERR_NON_CANONICAL_FIELD`).
 /// - Rejects length mismatches (`ERR_BAD_LENGTH`) and public input count mismatches (`ERR_PUBLIC_INPUT_COUNT`).
 /// - Performs pairing check: `e(-A, B) * e(alpha, beta) * e(vk_x, gamma) * e(C, delta) == 1`.
@@ -138,6 +292,18 @@ pub fn verify_groth16_bytes(
     vk_bytes: &Bytes,
     proof_bytes: &BytesN<256>,
     public_inputs: &Vec<BytesN<32>>,
+) -> Result<bool, VerifierError> {
+    verify_groth16_bytes_with_strategy(env, vk_bytes, proof_bytes, public_inputs, IcStrategy::Auto)
+}
+
+/// Strictly verifies a Groth16 proof against raw ACF verification key bytes
+/// with an explicit [`IcStrategy`].
+pub fn verify_groth16_bytes_with_strategy(
+    env: &Env,
+    vk_bytes: &Bytes,
+    proof_bytes: &BytesN<256>,
+    public_inputs: &Vec<BytesN<32>>,
+    strategy: IcStrategy,
 ) -> Result<bool, VerifierError> {
     let vk_len = vk_bytes.len();
     if vk_len < 452 || !(vk_len - 452).is_multiple_of(64) {
@@ -169,56 +335,76 @@ pub fn verify_groth16_bytes(
     b_arr.copy_from_slice(&proof_arr[64..192]);
     c_arr.copy_from_slice(&proof_arr[192..256]);
 
-    // Spec Section 8 Step 3 & Section 9 Rule 6: reject infinity A, B, or C.
-    if is_all_zero(&a_arr) || is_all_zero(&b_arr) || is_all_zero(&c_arr) {
-        return Err(VerifierError::InvalidProof);
-    }
-
-    // Spec Section 9 Rule 2: check A.x < p and A.y < p before guest negation.
-    let mut ax = [0u8; 32];
-    let mut ay = [0u8; 32];
-    ax.copy_from_slice(&a_arr[0..32]);
-    ay.copy_from_slice(&a_arr[32..64]);
-    if ax >= BN254_P_BE || ay >= BN254_P_BE {
-        return Err(VerifierError::NonCanonicalField);
-    }
-
-    let bn254 = env.crypto().bn254();
     let alpha = Bn254G1Affine::from_array(env, &slice_array_64(vk_bytes, 0));
     let beta = Bn254G2Affine::from_array(env, &slice_array_128(vk_bytes, 64));
     let gamma = Bn254G2Affine::from_array(env, &slice_array_128(vk_bytes, 192));
     let delta = Bn254G2Affine::from_array(env, &slice_array_128(vk_bytes, 320));
 
-    // Spec Section 8 Step 2: vk_x = IC[0] + sum_{i=0..n-1} s_i * IC[i + 1]
-    let mut vk_x = Bn254G1Affine::from_array(env, &slice_array_64(vk_bytes, 452));
-    let mut i = 0u32;
-    while i < public_inputs.len() {
-        let sig = public_inputs
-            .get(i)
-            .ok_or(VerifierError::PublicInputCount)?;
-        // Spec Section 3.4: reject scalars >= r rather than reducing modulo r.
-        if sig.to_array() >= BN254_R_BE {
-            return Err(VerifierError::NonCanonicalField);
-        }
-        let fr = Bn254Fr::from_bytes(sig);
-        let ic_pt = Bn254G1Affine::from_array(env, &slice_array_64(vk_bytes, 452 + (i + 1) * 64));
-        let term = bn254.g1_mul(&ic_pt, &fr);
-        vk_x = bn254.g1_add(&vk_x, &term);
-        i += 1;
+    verify_groth16_inner(
+        env,
+        alpha,
+        beta,
+        gamma,
+        delta,
+        IcSource::RawBytes(vk_bytes),
+        &a_arr,
+        &b_arr,
+        &c_arr,
+        public_inputs,
+        strategy,
+    )
+}
+
+/// Strictly verifies a Groth16 proof using structured [`Groth16Vk`] and [`Groth16Proof`]
+/// types (ACF Spec Section 7) with [`IcStrategy::Auto`].
+pub fn verify_groth16_struct(
+    env: &Env,
+    vk: &Groth16Vk,
+    proof: &Groth16Proof,
+    public_inputs: &Vec<BytesN<32>>,
+) -> Result<bool, VerifierError> {
+    verify_groth16_struct_with_strategy(env, vk, proof, public_inputs, IcStrategy::Auto)
+}
+
+/// Strictly verifies a Groth16 proof using structured [`Groth16Vk`] and [`Groth16Proof`]
+/// types (ACF Spec Section 7) with an explicit [`IcStrategy`].
+pub fn verify_groth16_struct_with_strategy(
+    env: &Env,
+    vk: &Groth16Vk,
+    proof: &Groth16Proof,
+    public_inputs: &Vec<BytesN<32>>,
+    strategy: IcStrategy,
+) -> Result<bool, VerifierError> {
+    let n_ic = vk.ic.len();
+    if n_ic == 0 {
+        return Err(VerifierError::PublicInputCount);
+    }
+    if public_inputs.len().checked_add(1) != Some(n_ic) {
+        return Err(VerifierError::PublicInputCount);
     }
 
-    let neg_a = -Bn254G1Affine::from_array(env, &a_arr);
-    let b_g2 = Bn254G2Affine::from_array(env, &b_arr);
-    let c_g1 = Bn254G1Affine::from_array(env, &c_arr);
+    let a_arr = proof.a.to_array();
+    let b_arr = proof.b.to_array();
+    let c_arr = proof.c.to_array();
 
-    let vp1 = vec![env, neg_a, alpha, vk_x, c_g1];
-    let vp2 = vec![env, b_g2, beta, gamma, delta];
+    let alpha = Bn254G1Affine::from_bytes(vk.alpha.clone());
+    let beta = Bn254G2Affine::from_bytes(vk.beta.clone());
+    let gamma = Bn254G2Affine::from_bytes(vk.gamma.clone());
+    let delta = Bn254G2Affine::from_bytes(vk.delta.clone());
 
-    if bn254.pairing_check(vp1, vp2) {
-        Ok(true)
-    } else {
-        Err(VerifierError::InvalidProof)
-    }
+    verify_groth16_inner(
+        env,
+        alpha,
+        beta,
+        gamma,
+        delta,
+        IcSource::StructVec(&vk.ic),
+        &a_arr,
+        &b_arr,
+        &c_arr,
+        public_inputs,
+        strategy,
+    )
 }
 
 /// Strictly verifies a Groth16 proof against a static in-memory slice of ACF verification key bytes.
@@ -292,6 +478,10 @@ pub fn parse_proof(env: &Env, proof_bytes: &BytesN<256>) -> Result<Groth16Proof,
 
     if is_all_zero(&a) || is_all_zero(&b) || is_all_zero(&c) {
         return Err(VerifierError::InvalidProof);
+    }
+
+    if !has_canonical_g1_coords(&a) || !has_canonical_g1_coords(&c) {
+        return Err(VerifierError::NonCanonicalField);
     }
 
     Ok(Groth16Proof {

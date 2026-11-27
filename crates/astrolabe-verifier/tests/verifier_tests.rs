@@ -1,10 +1,16 @@
 use astrolabe_core::snarkjs::{parse_snarkjs_proof, parse_snarkjs_public_inputs, parse_snarkjs_vk};
-use astrolabe_core::{encode_proof, encode_public_inputs, encode_vk};
+use astrolabe_core::{encode_proof, encode_public_inputs, encode_vk, G1, G2};
 use astrolabe_verifier::{
-    parse_proof, parse_vk, verify_groth16_bytes, verify_groth16_slice, StoredVkVerifierContract,
-    StoredVkVerifierContractClient, VerifierError, BN254_R_BE,
+    parse_proof, parse_vk, should_use_msm, verify_groth16_bytes,
+    verify_groth16_bytes_with_strategy, verify_groth16_slice, verify_groth16_struct, IcStrategy,
+    StoredVkVerifierContract, StoredVkVerifierContractClient, VerifierError, BN254_P_BE,
+    BN254_R_BE, G1_MSM_THRESHOLD,
 };
-use soroban_sdk::{testutils::Address as _, Address, Bytes, BytesN, Env, Vec};
+use soroban_sdk::{
+    crypto::bn254::{Bn254Fr, Bn254G1Affine},
+    testutils::Address as _,
+    Address, Bytes, BytesN, Env, Vec,
+};
 
 fn load_circuit(circuit: &str) -> (std::vec::Vec<u8>, [u8; 256], std::vec::Vec<[u8; 32]>) {
     let base = format!(
@@ -155,4 +161,243 @@ fn test_parse_vk_and_proof() {
         verify_groth16_bytes(&env, &zero_ic_vk_bytes, &proof_bytes, &empty_pub),
         Err(VerifierError::PublicInputCount)
     );
+}
+
+fn build_valid_n_input_vk_and_proof(
+    env: &Env,
+    n_public: usize,
+) -> (Bytes, BytesN<256>, Vec<BytesN<32>>) {
+    let g1_bytes = G1::GENERATOR.encode();
+    let g2_bytes = G2::GENERATOR.encode();
+
+    let n_ic = n_public + 1;
+    let mut vk_raw = std::vec::Vec::with_capacity(452 + n_ic * 64);
+    vk_raw.extend_from_slice(&g1_bytes); // alpha_g1
+    vk_raw.extend_from_slice(&g2_bytes); // beta_g2
+    vk_raw.extend_from_slice(&g2_bytes); // gamma_g2
+    vk_raw.extend_from_slice(&g2_bytes); // delta_g2
+    vk_raw.extend_from_slice(&(n_ic as u32).to_be_bytes());
+    for _ in 0..n_ic {
+        vk_raw.extend_from_slice(&g1_bytes);
+    }
+
+    let bn254 = env.crypto().bn254();
+    let g1 = Bn254G1Affine::from_array(env, &g1_bytes);
+    let mut vk_x = g1.clone();
+    let mut pub_vec = Vec::new(env);
+
+    for i in 0..n_public {
+        let mut sig = [0u8; 32];
+        sig[31] = (i as u8).wrapping_add(1);
+        let sig_bn = BytesN::from_array(env, &sig);
+        pub_vec.push_back(sig_bn.clone());
+
+        let fr = Bn254Fr::from_bytes(sig_bn);
+        let term = bn254.g1_mul(&g1, &fr);
+        vk_x = bn254.g1_add(&vk_x, &term);
+    }
+
+    // A = alpha + vk_x + C = G1 + vk_x + G1
+    let alpha_plus_vk_x = bn254.g1_add(&g1, &vk_x);
+    let a_pt = bn254.g1_add(&alpha_plus_vk_x, &g1);
+    let a_bytes = a_pt.to_array();
+
+    let mut proof_raw = [0u8; 256];
+    proof_raw[0..64].copy_from_slice(&a_bytes);
+    proof_raw[64..192].copy_from_slice(&g2_bytes);
+    proof_raw[192..256].copy_from_slice(&g1_bytes);
+
+    (
+        Bytes::from_slice(env, &vk_raw),
+        BytesN::from_array(env, &proof_raw),
+        pub_vec,
+    )
+}
+
+#[test]
+fn test_ic_strategy_equivalence_and_zero_public_inputs() {
+    for n_public in [0usize, 1, 2, 3, 4, 8, 16] {
+        let env = Env::default();
+        let (vk_bytes, proof_bytes, pub_vec) = build_valid_n_input_vk_and_proof(&env, n_public);
+
+        assert_eq!(
+            verify_groth16_bytes_with_strategy(
+                &env,
+                &vk_bytes,
+                &proof_bytes,
+                &pub_vec,
+                IcStrategy::Iterative,
+            ),
+            Ok(true),
+            "Iterative failed for n_public={n_public}"
+        );
+        assert_eq!(
+            verify_groth16_bytes_with_strategy(
+                &env,
+                &vk_bytes,
+                &proof_bytes,
+                &pub_vec,
+                IcStrategy::Msm,
+            ),
+            Ok(true),
+            "Msm failed for n_public={n_public}"
+        );
+        assert_eq!(
+            verify_groth16_bytes(&env, &vk_bytes, &proof_bytes, &pub_vec),
+            Ok(true),
+            "Auto failed for n_public={n_public}"
+        );
+
+        let parsed_vk = parse_vk(&env, &vk_bytes).unwrap();
+        let parsed_proof = parse_proof(&env, &proof_bytes).unwrap();
+        assert_eq!(
+            verify_groth16_struct(&env, &parsed_vk, &parsed_proof, &pub_vec),
+            Ok(true),
+            "Struct verification failed for n_public={n_public}"
+        );
+    }
+}
+
+#[test]
+fn test_msm_cpu_crossover_and_non_canonical_scalar_rejection() {
+    for n_public in [1usize, 2, 3, 4, 6, 8, 12, 16] {
+        let env_iter = Env::default();
+        let (vk_iter, proof_iter, pub_iter) = build_valid_n_input_vk_and_proof(&env_iter, n_public);
+        let c0 = env_iter.cost_estimate().budget().cpu_instruction_cost();
+        assert_eq!(
+            verify_groth16_bytes_with_strategy(
+                &env_iter,
+                &vk_iter,
+                &proof_iter,
+                &pub_iter,
+                IcStrategy::Iterative,
+            ),
+            Ok(true)
+        );
+        let iter_cpu = env_iter.cost_estimate().budget().cpu_instruction_cost() - c0;
+
+        let env_msm = Env::default();
+        let (vk_msm, proof_msm, pub_msm) = build_valid_n_input_vk_and_proof(&env_msm, n_public);
+        let m0 = env_msm.cost_estimate().budget().cpu_instruction_cost();
+        assert_eq!(
+            verify_groth16_bytes_with_strategy(
+                &env_msm,
+                &vk_msm,
+                &proof_msm,
+                &pub_msm,
+                IcStrategy::Msm,
+            ),
+            Ok(true)
+        );
+        let msm_cpu = env_msm.cost_estimate().budget().cpu_instruction_cost() - m0;
+
+        println!(
+            "n_public={n_public:>2}: iterative_cpu={iter_cpu:>10}, msm_cpu={msm_cpu:>10}, delta={}",
+            iter_cpu as i64 - msm_cpu as i64
+        );
+
+        if n_public as u32 >= G1_MSM_THRESHOLD {
+            assert!(
+                msm_cpu < iter_cpu,
+                "Expected Msm ({msm_cpu}) < Iterative ({iter_cpu}) at n_public={n_public} (threshold={G1_MSM_THRESHOLD})"
+            );
+        }
+    }
+
+    assert!(!should_use_msm(G1_MSM_THRESHOLD - 1));
+    assert!(should_use_msm(G1_MSM_THRESHOLD));
+
+    // Non-canonical scalar >= r must be rejected in BOTH Iterative and Msm modes
+    let env = Env::default();
+    let (vk_raw, proof_raw, signals_raw) = load_circuit("multiplier2");
+    let vk_bytes = Bytes::from_slice(&env, &vk_raw);
+    let proof_bytes = BytesN::from_array(&env, &proof_raw);
+    let mut bad_pub = Vec::new(&env);
+    bad_pub.push_back(BytesN::from_array(&env, &BN254_R_BE));
+    bad_pub.push_back(BytesN::from_array(&env, &signals_raw[1]));
+
+    for strategy in [IcStrategy::Iterative, IcStrategy::Msm, IcStrategy::Auto] {
+        assert_eq!(
+            verify_groth16_bytes_with_strategy(&env, &vk_bytes, &proof_bytes, &bad_pub, strategy),
+            Err(VerifierError::NonCanonicalField)
+        );
+    }
+}
+
+#[test]
+fn test_pre_host_g1_canonical_and_on_curve_validation() {
+    let env = Env::default();
+    let (vk_raw, proof_raw, signals_raw) = load_circuit("multiplier2");
+    let vk_bytes = Bytes::from_slice(&env, &vk_raw);
+    let mut pub_vec = Vec::new(&env);
+    for sig in &signals_raw {
+        pub_vec.push_back(BytesN::from_array(&env, sig));
+    }
+
+    // 1. Non-canonical C coordinate >= p -> NonCanonicalField
+    let mut bad_c_proof = proof_raw;
+    bad_c_proof[192..224].copy_from_slice(&BN254_P_BE);
+    let bad_c_bn = BytesN::from_array(&env, &bad_c_proof);
+    assert_eq!(
+        verify_groth16_bytes(&env, &vk_bytes, &bad_c_bn, &pub_vec),
+        Err(VerifierError::NonCanonicalField)
+    );
+    assert_eq!(
+        parse_proof(&env, &bad_c_bn),
+        Err(VerifierError::NonCanonicalField)
+    );
+
+    // 2. Canonical (< p) but off-curve A (1, 1) -> NotOnCurve (no host trap)
+    let mut off_curve_a = proof_raw;
+    off_curve_a[0..64].fill(0);
+    off_curve_a[31] = 1;
+    off_curve_a[63] = 1;
+    assert_eq!(
+        verify_groth16_bytes(
+            &env,
+            &vk_bytes,
+            &BytesN::from_array(&env, &off_curve_a),
+            &pub_vec
+        ),
+        Err(VerifierError::NotOnCurve)
+    );
+
+    // 3. Canonical (< p) but off-curve C (1, 1) -> NotOnCurve (no host trap)
+    let mut off_curve_c = proof_raw;
+    off_curve_c[192..256].fill(0);
+    off_curve_c[223] = 1;
+    off_curve_c[255] = 1;
+    assert_eq!(
+        verify_groth16_bytes(
+            &env,
+            &vk_bytes,
+            &BytesN::from_array(&env, &off_curve_c),
+            &pub_vec
+        ),
+        Err(VerifierError::NotOnCurve)
+    );
+}
+
+#[test]
+fn test_verify_groth16_struct_all_circuits_and_negative_controls() {
+    let env = Env::default();
+    for circuit in ["multiplier2", "square", "linear3"] {
+        let (vk_raw, proof_raw, signals_raw) = load_circuit(circuit);
+        let vk = parse_vk(&env, &Bytes::from_slice(&env, &vk_raw)).unwrap();
+        let proof = parse_proof(&env, &BytesN::from_array(&env, &proof_raw)).unwrap();
+        let mut pub_vec = Vec::new(&env);
+        for sig in &signals_raw {
+            pub_vec.push_back(BytesN::from_array(&env, sig));
+        }
+
+        assert_eq!(verify_groth16_struct(&env, &vk, &proof, &pub_vec), Ok(true));
+
+        // Negative control: wrong public input count
+        let mut short_pub = pub_vec.clone();
+        short_pub.pop_back();
+        assert_eq!(
+            verify_groth16_struct(&env, &vk, &proof, &short_pub),
+            Err(VerifierError::PublicInputCount)
+        );
+    }
 }
