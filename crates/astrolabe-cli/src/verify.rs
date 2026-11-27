@@ -1,7 +1,9 @@
 //! Implementation of `astrolabe verify` command.
 
 use crate::error::CliError;
-use crate::export::{load_artifact_from_path, LoadedArtifact};
+use crate::export::{
+    expand_bundle_paths, load_artifact_with_options, ArtifactSource, LoadedArtifact, Risc0Mapping,
+};
 use astrolabe_core::ArtifactKind;
 use astrolabe_verifier::verify_groth16_bytes;
 use soroban_sdk::{Bytes, BytesN, Env, Vec};
@@ -11,13 +13,25 @@ use std::process::Command;
 /// Arguments for `astrolabe verify`.
 #[derive(Debug, clap::Args)]
 pub struct VerifyArgs {
+    /// Source proving toolchain (auto, snarkjs, noir, risc0).
+    #[arg(long, value_enum, default_value = "auto")]
+    pub toolchain: ArtifactSource,
+
+    /// Path to unified bundle or receipt JSON (Noir bundle or RISC Zero receipt).
+    #[arg(long)]
+    pub bundle: Option<PathBuf>,
+
+    /// RISC Zero public input mapping mode (limb16 or direct).
+    #[arg(long, value_enum, default_value = "limb16")]
+    pub risc0_mapping: Risc0Mapping,
+
     /// Path to proof artifact (snarkjs proof.json or ACF binary/hex).
     #[arg(long)]
-    pub proof: PathBuf,
+    pub proof: Option<PathBuf>,
 
     /// Path to public inputs artifact (snarkjs public.json or ACF binary/hex).
     #[arg(long)]
-    pub public: PathBuf,
+    pub public: Option<PathBuf>,
 
     /// Path to verification key (snarkjs verification_key.json or ACF binary/hex) for local verification.
     #[arg(long)]
@@ -40,8 +54,33 @@ pub struct VerifyArgs {
     pub rpc_url: Option<String>,
 }
 
-pub fn run_verify(args: VerifyArgs) -> Result<(), CliError> {
-    let proof_artifact = load_artifact_from_path(&args.proof, Some(ArtifactKind::Proof))?;
+pub fn run_verify(mut args: VerifyArgs) -> Result<(), CliError> {
+    expand_bundle_paths(
+        args.bundle.as_deref(),
+        &mut args.proof,
+        Some(&mut args.vk),
+        &mut args.public,
+    )?;
+
+    let proof_path = args.proof.as_ref().ok_or_else(|| {
+        CliError::MissingArgument(
+            "A proof artifact must be provided via --proof or --bundle".to_string(),
+        )
+    })?;
+    let public_path = args.public.as_ref().ok_or_else(|| {
+        CliError::MissingArgument(
+            "Public inputs must be provided via --public or --bundle".to_string(),
+        )
+    })?;
+
+    let risc0_mode = args.risc0_mapping.into();
+
+    let proof_artifact = load_artifact_with_options(
+        proof_path,
+        Some(ArtifactKind::Proof),
+        args.toolchain,
+        risc0_mode,
+    )?;
     let proof_bytes = match proof_artifact {
         LoadedArtifact::Proof(_, b) => b,
         _ => return Err(CliError::Other("Invalid proof artifact".to_string())),
@@ -53,7 +92,12 @@ pub fn run_verify(args: VerifyArgs) -> Result<(), CliError> {
         )));
     }
 
-    let public_artifact = load_artifact_from_path(&args.public, Some(ArtifactKind::PublicInputs))?;
+    let public_artifact = load_artifact_with_options(
+        public_path,
+        Some(ArtifactKind::PublicInputs),
+        args.toolchain,
+        risc0_mode,
+    )?;
     let public_bytes = match public_artifact {
         LoadedArtifact::PublicInputs(_, b) => b,
         _ => {
@@ -62,9 +106,9 @@ pub fn run_verify(args: VerifyArgs) -> Result<(), CliError> {
             ))
         }
     };
-    if public_bytes.is_empty() || !public_bytes.len().is_multiple_of(32) {
+    if !public_bytes.len().is_multiple_of(32) {
         return Err(CliError::Other(format!(
-            "Public inputs length must be a non-zero multiple of 32 bytes, got {}",
+            "Public inputs length must be a multiple of 32 bytes, got {}",
             public_bytes.len()
         )));
     }
@@ -83,7 +127,12 @@ pub fn run_verify(args: VerifyArgs) -> Result<(), CliError> {
 
     // Branch 2: Local verification via verification key
     if let Some(ref vk_path) = args.vk {
-        let vk_artifact = load_artifact_from_path(vk_path, Some(ArtifactKind::VerificationKey))?;
+        let vk_artifact = load_artifact_with_options(
+            vk_path,
+            Some(ArtifactKind::VerificationKey),
+            args.toolchain,
+            risc0_mode,
+        )?;
         let vk_bytes = match vk_artifact {
             LoadedArtifact::Vk(_, b) => b,
             _ => {

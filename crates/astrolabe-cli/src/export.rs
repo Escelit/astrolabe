@@ -365,14 +365,16 @@ pub(crate) fn load_artifact_with_options(
         }
     }
 
-    // Raw binary auto-detect by length
+    // Raw binary auto-detect by length (or empty 0-public-input file)
     if raw.len() == 256 {
         let p = decode_proof(&raw)?;
         Ok(LoadedArtifact::Proof(Box::new(p), raw))
     } else if raw.len() >= 452 && (raw.len() - 452).is_multiple_of(64) {
         let vk = decode_vk(&raw)?;
         Ok(LoadedArtifact::Vk(Box::new(vk), raw))
-    } else if !raw.is_empty() && raw.len().is_multiple_of(32) {
+    } else if raw.len().is_multiple_of(32)
+        && (!raw.is_empty() || expected_kind == Some(ArtifactKind::PublicInputs))
+    {
         let pi = decode_public_inputs(&raw)?;
         Ok(LoadedArtifact::PublicInputs(pi, raw))
     } else {
@@ -384,35 +386,51 @@ pub(crate) fn load_artifact_with_options(
     }
 }
 
-pub fn run_export(mut args: ExportArgs) -> Result<(), CliError> {
-    // Expand --bundle into --proof, --vk, --public based on bundle contents if not explicitly set
-    if let Some(ref bundle_path) = args.bundle {
-        let text = fs::read_to_string(bundle_path)
-            .map_err(|e| CliError::Io(bundle_path.display().to_string(), e))?;
-        if args.proof.is_none()
-            && (text.contains("\"proof\"")
-                || text.contains("\"pi_a\"")
-                || text.contains("\"seal\""))
-        {
-            args.proof = Some(bundle_path.clone());
-        }
-        if args.vk.is_none()
+pub(crate) fn expand_bundle_paths(
+    bundle: Option<&Path>,
+    proof: &mut Option<PathBuf>,
+    vk: Option<&mut Option<PathBuf>>,
+    public: &mut Option<PathBuf>,
+) -> Result<(), CliError> {
+    let Some(bundle_path) = bundle else {
+        return Ok(());
+    };
+    let text = fs::read_to_string(bundle_path)
+        .map_err(|e| CliError::Io(bundle_path.display().to_string(), e))?;
+    if proof.is_none()
+        && (text.contains("\"proof\"") || text.contains("\"pi_a\"") || text.contains("\"seal\""))
+    {
+        *proof = Some(bundle_path.to_path_buf());
+    }
+    if let Some(vk_opt) = vk {
+        if vk_opt.is_none()
             && (text.contains("\"verification_key\"")
                 || text.contains("\"vk\"")
                 || text.contains("\"vk_alpha_1\""))
         {
-            args.vk = Some(bundle_path.clone());
-        }
-        if args.public.is_none()
-            && (text.contains("\"public_inputs\"")
-                || text.contains("\"public\"")
-                || text.contains("\"journal\"")
-                || text.contains("\"journal_digest\"")
-                || text.contains("\"journalDigest\""))
-        {
-            args.public = Some(bundle_path.clone());
+            *vk_opt = Some(bundle_path.to_path_buf());
         }
     }
+    if public.is_none()
+        && (text.contains("\"public_inputs\"")
+            || text.contains("\"public\"")
+            || text.contains("\"journal\"")
+            || text.contains("\"journal_digest\"")
+            || text.contains("\"journalDigest\""))
+    {
+        *public = Some(bundle_path.to_path_buf());
+    }
+    Ok(())
+}
+
+pub fn run_export(mut args: ExportArgs) -> Result<(), CliError> {
+    // Expand --bundle into --proof, --vk, --public based on bundle contents if not explicitly set
+    expand_bundle_paths(
+        args.bundle.as_deref(),
+        &mut args.proof,
+        Some(&mut args.vk),
+        &mut args.public,
+    )?;
 
     if args.proof.is_none() && args.vk.is_none() && args.public.is_none() {
         return Err(CliError::MissingArgument(

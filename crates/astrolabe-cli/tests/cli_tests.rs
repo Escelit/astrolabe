@@ -526,3 +526,194 @@ fn test_cli_gen_verifier_templates() {
 
     let _ = std::fs::remove_dir_all(&temp_dir);
 }
+
+#[test]
+fn test_cli_profile_compare_msm_human_and_json() {
+    let proof_path = get_fixture_path("multiplier2/proof.json");
+    let vk_path = get_fixture_path("multiplier2/verification_key.json");
+    let pub_path = get_fixture_path("multiplier2/public.json");
+
+    let output = get_cli_bin()
+        .args([
+            "profile",
+            "--proof",
+            proof_path.to_str().unwrap(),
+            "--vk",
+            vk_path.to_str().unwrap(),
+            "--public",
+            pub_path.to_str().unwrap(),
+            "--compare-msm",
+        ])
+        .output()
+        .expect("Failed to execute profile --compare-msm");
+    assert!(output.status.success());
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("IC Accumulation Strategy  : g1_msm"));
+    assert!(stdout.contains("MSM Strategy Comparison:"));
+    assert!(stdout.contains("CPU Savings (MSM)"));
+
+    let output_json = get_cli_bin()
+        .args([
+            "profile",
+            "--proof",
+            proof_path.to_str().unwrap(),
+            "--vk",
+            vk_path.to_str().unwrap(),
+            "--public",
+            pub_path.to_str().unwrap(),
+            "--compare-msm",
+            "--json",
+        ])
+        .output()
+        .expect("Failed to execute profile --compare-msm --json");
+    assert!(output_json.status.success());
+    let report: serde_json::Value =
+        serde_json::from_slice(&output_json.stdout).expect("Failed to parse profile JSON");
+    assert_eq!(report["ic_strategy"], "g1_msm");
+    assert_eq!(report["g1_msm_used"], true);
+    let cmp = &report["msm_comparison"];
+    assert_eq!(cmp["recommended_strategy"], "g1_msm");
+    assert!(cmp["cpu_delta"].as_i64().unwrap() > 0);
+    assert!(
+        cmp["msm_cpu_instructions"].as_u64().unwrap()
+            < cmp["iterative_cpu_instructions"].as_u64().unwrap()
+    );
+}
+
+#[test]
+fn test_cli_verify_and_profile_noir_bundle() {
+    let temp_dir = std::env::temp_dir().join("astrolabe_test_noir_verify_profile");
+    let _ = std::fs::remove_dir_all(&temp_dir);
+    std::fs::create_dir_all(&temp_dir).unwrap();
+    let bundle_path = temp_dir.join("noir_bundle.json");
+
+    let proof_raw = std::fs::read_to_string(get_fixture_path("multiplier2/proof.json")).unwrap();
+    let vk_raw =
+        std::fs::read_to_string(get_fixture_path("multiplier2/verification_key.json")).unwrap();
+    let pub_raw = std::fs::read_to_string(get_fixture_path("multiplier2/public.json")).unwrap();
+
+    let noir_json = format!(
+        r#"{{
+            "noir_version": "0.33.0",
+            "backend": "sunspot-groth16",
+            "circuit": "multiplier2",
+            "proof": {proof_raw},
+            "verification_key": {vk_raw},
+            "public_inputs": {pub_raw}
+        }}"#
+    );
+    std::fs::write(&bundle_path, noir_json).unwrap();
+
+    let verify_out = get_cli_bin()
+        .args([
+            "verify",
+            "--toolchain",
+            "noir",
+            "--bundle",
+            bundle_path.to_str().unwrap(),
+        ])
+        .output()
+        .expect("Failed to execute verify on Noir bundle");
+    assert!(
+        verify_out.status.success(),
+        "verify failed: {}",
+        String::from_utf8_lossy(&verify_out.stderr)
+    );
+    assert!(String::from_utf8_lossy(&verify_out.stdout).contains("Proof verification SUCCEEDED!"));
+
+    let profile_out = get_cli_bin()
+        .args([
+            "profile",
+            "--source",
+            "noir",
+            "--bundle",
+            bundle_path.to_str().unwrap(),
+            "--json",
+        ])
+        .output()
+        .expect("Failed to execute profile on Noir bundle");
+    assert!(profile_out.status.success());
+    let report: serde_json::Value = serde_json::from_slice(&profile_out.stdout).unwrap();
+    assert_eq!(report["proof_valid"], true);
+    assert_eq!(report["n_public_inputs"], 2);
+
+    let _ = std::fs::remove_dir_all(&temp_dir);
+}
+
+#[test]
+fn test_cli_verify_and_profile_zero_public_inputs() {
+    let temp_dir = std::env::temp_dir().join("astrolabe_test_zero_public_inputs");
+    let _ = std::fs::remove_dir_all(&temp_dir);
+    std::fs::create_dir_all(&temp_dir).unwrap();
+
+    let g1_bytes = astrolabe_core::G1::GENERATOR.encode();
+    let g2_bytes = astrolabe_core::G2::GENERATOR.encode();
+
+    // Build 0-public-input VK (n_ic = 1, IC[0] = G1)
+    let mut vk_raw = Vec::with_capacity(452 + 64);
+    vk_raw.extend_from_slice(&g1_bytes);
+    vk_raw.extend_from_slice(&g2_bytes);
+    vk_raw.extend_from_slice(&g2_bytes);
+    vk_raw.extend_from_slice(&g2_bytes);
+    vk_raw.extend_from_slice(&1u32.to_be_bytes());
+    vk_raw.extend_from_slice(&g1_bytes);
+
+    // Proof with A = 3*G1 = alpha + IC[0] + C, B = G2, C = G1
+    let env = soroban_sdk::Env::default();
+    let g1 = soroban_sdk::crypto::bn254::Bn254G1Affine::from_array(&env, &g1_bytes);
+    let two_g1 = env.crypto().bn254().g1_add(&g1, &g1);
+    let three_g1 = env.crypto().bn254().g1_add(&two_g1, &g1);
+
+    let mut proof_raw = [0u8; 256];
+    proof_raw[0..64].copy_from_slice(&three_g1.to_array());
+    proof_raw[64..192].copy_from_slice(&g2_bytes);
+    proof_raw[192..256].copy_from_slice(&g1_bytes);
+
+    let vk_path = temp_dir.join("vk.bin");
+    let proof_path = temp_dir.join("proof.bin");
+    let pub_path = temp_dir.join("public.json");
+    std::fs::write(&vk_path, &vk_raw).unwrap();
+    std::fs::write(&proof_path, proof_raw).unwrap();
+    std::fs::write(&pub_path, "[]").unwrap();
+
+    let verify_out = get_cli_bin()
+        .args([
+            "verify",
+            "--vk",
+            vk_path.to_str().unwrap(),
+            "--proof",
+            proof_path.to_str().unwrap(),
+            "--public",
+            pub_path.to_str().unwrap(),
+        ])
+        .output()
+        .expect("Failed to execute verify for 0 public inputs");
+    assert!(
+        verify_out.status.success(),
+        "verify 0-public failed: {}",
+        String::from_utf8_lossy(&verify_out.stderr)
+    );
+    assert!(String::from_utf8_lossy(&verify_out.stdout).contains("Proof verification SUCCEEDED!"));
+
+    let profile_out = get_cli_bin()
+        .args([
+            "profile",
+            "--vk",
+            vk_path.to_str().unwrap(),
+            "--proof",
+            proof_path.to_str().unwrap(),
+            "--public",
+            pub_path.to_str().unwrap(),
+            "--json",
+        ])
+        .output()
+        .expect("Failed to execute profile for 0 public inputs");
+    assert!(profile_out.status.success());
+    let report: serde_json::Value = serde_json::from_slice(&profile_out.stdout).unwrap();
+    assert_eq!(report["proof_valid"], true);
+    assert_eq!(report["n_public_inputs"], 0);
+    assert_eq!(report["ic_strategy"], "iterative");
+    assert_eq!(report["g1_msm_used"], false);
+
+    let _ = std::fs::remove_dir_all(&temp_dir);
+}
