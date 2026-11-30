@@ -22,6 +22,14 @@ inputs:
     description: "Run Soroban cost profiler (true/false)"
     required: false
     default: "false"
+  risc0-mapping:
+    description: "RISC Zero public input mapping mode (limb16 or direct)"
+    required: false
+    default: "limb16"
+  compare-msm:
+    description: "Compare iterative g1_mul+g1_add vs bn254_g1_msm in profiler (true/false)"
+    required: false
+    default: "false"
 
 runs:
   using: "composite"
@@ -31,6 +39,7 @@ runs:
       run: |
         cargo run -p astrolabe-cli -- export \
           --source ${{ inputs.source }} \
+          --risc0-mapping "${{ inputs.risc0-mapping }}" \
           --proof "${{ inputs.proof }}" \
           --vk "${{ inputs.vk }}" \
           --public "${{ inputs.public }}" \
@@ -40,6 +49,8 @@ runs:
       shell: bash
       run: |
         cargo run -p astrolabe-cli -- verify \
+          --toolchain ${{ inputs.source }} \
+          --risc0-mapping "${{ inputs.risc0-mapping }}" \
           --proof "${{ inputs.proof }}" \
           --vk "${{ inputs.vk }}" \
           --public "${{ inputs.public }}"
@@ -48,7 +59,14 @@ runs:
       if: ${{ inputs.run-profile == 'true' }}
       shell: bash
       run: |
+        extra_flags=""
+        if [ "${{ inputs.compare-msm }}" = "true" ]; then
+          extra_flags="--compare-msm"
+        fi
         cargo run -p astrolabe-cli -- profile \
+          --source ${{ inputs.source }} \
+          --risc0-mapping "${{ inputs.risc0-mapping }}" \
           --proof "${{ inputs.proof }}" \
           --vk "${{ inputs.vk }}" \
-          --public "${{ inputs.public }}"
+          --public "${{ inputs.public }}" \
+          $extra_flags

@@ -64,7 +64,7 @@ astrolabe export [OPTIONS]
 | `acf-hex` | `.hex` | Lowercase hexadecimal string of raw ACF payload bytes (no `0x` prefix), followed by LF (`\n`) |
 | `envelope` | `.astr` | 12-byte `ASTR` header (`magic \|\| spec_ver \|\| kind \|\| curve \|\| system \|\| payload_len`) + raw payload |
 | `canonical-json` | `.json` | Canonical JSON object per `spec/spec.md` Section 6 |
-| `soroban-args` | stdout | Ready-to-run `--proof <HEX> --public-inputs '["<HEX>", ...]'` flags and `stellar contract invoke` command |
+| `soroban-args` | stdout | Ready-to-run `--vk <HEX> --proof <HEX> --public-inputs '["<HEX>", ...]'` flags and `stellar contract invoke` command (`verify` or `verify_with_vk`). When both `--vk` and `--public` are provided, validates public-input count (`ERR_PUBLIC_INPUT_COUNT`) |
 
 ### Examples
 
@@ -110,7 +110,7 @@ astrolabe gen-verifier --vk <PATH> --out <PATH> [OPTIONS]
 | `--out <PATH>`, `-o` | `PathBuf` | *(required)* | Output path: if it ends with `.rs`, writes a single Rust file; otherwise scaffolds a Cargo package directory (`Cargo.toml`, `src/lib.rs`, `README.md`) |
 | `--mode <MODE>` | `VerifierMode` | `baked` | `baked` (embeds `VK_BYTES` constant in WASM) or `stored` (stores VK in Soroban instance storage with admin control) |
 | `--template <TEMPLATE>` | `TemplateKind` | `standard` | Contract template: `standard`, `merkle-membership`, `private-vote`, or `nullifier-claim` |
-| `--name <NAME>` | `String` | `Groth16Verifier` | Rust struct name for the generated `#[contract]` |
+| `--name <NAME>` | `String` | `Groth16Verifier` | Rust struct name for the generated `#[contract]` (validated as a non-keyword Rust identifier) |
 | `--force`, `-f` | `bool` | `false` | Overwrite output file or non-empty directory if it already exists |
 
 ### Examples
@@ -165,6 +165,7 @@ astrolabe verify --proof <PATH> --public <PATH> --contract-id <CONTRACT_ID> [OPT
 | `--network <NET>` | `String` | `testnet` | Stellar network name (`testnet`, `futurenet`, `standalone`, `mainnet`) |
 | `--source <ACCOUNT>` | `String` | — | Stellar identity or secret key; if omitted during on-chain verification, runs in read-only simulation mode (`--send false`) |
 | `--rpc-url <URL>` | `String` | — | Custom Stellar RPC endpoint URL |
+| `--json` | `bool` | `false` | Emit structured JSON verification report (`valid`, `mode`, `n_public_inputs`, `ic_strategy`, `error_code`, `message`) |
 
 ### Examples
 
@@ -174,6 +175,13 @@ astrolabe verify \
   --proof examples/circom-multiplier/artifacts/proof.json \
   --vk examples/circom-multiplier/artifacts/verification_key.json \
   --public examples/circom-multiplier/artifacts/public.json
+
+# 1b. Machine-readable JSON output for CI pipelines:
+astrolabe verify \
+  --proof examples/circom-multiplier/artifacts/proof.json \
+  --vk examples/circom-multiplier/artifacts/verification_key.json \
+  --public examples/circom-multiplier/artifacts/public.json \
+  --json
 
 # 2. On-chain read-only simulation against Stellar Testnet contract:
 astrolabe verify \
