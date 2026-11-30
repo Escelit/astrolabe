@@ -63,6 +63,16 @@ export function parseCanonicalJson(jsonStr: string): Envelope {
     throw new AcfError("ERR_MALFORMED_INPUT");
   }
 
+  const allowedKeys = new Set(["acf", "kind", "curve", "system", "hex"]);
+  for (const key of Object.keys(obj)) {
+    if (!allowedKeys.has(key)) {
+      throw new AcfError("ERR_UNSUPPORTED");
+    }
+  }
+
+  if (typeof obj.acf !== "string") {
+    throw new AcfError("ERR_MALFORMED_INPUT");
+  }
   if (obj.acf !== "0.1") {
     throw new AcfError("ERR_UNSUPPORTED");
   }

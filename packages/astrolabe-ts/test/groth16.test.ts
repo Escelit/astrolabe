@@ -90,9 +90,20 @@ describe("Groth16 objects, Envelope, and Canonical JSON in TypeScript", () => {
     expect(() => parseCanonicalJson("not json")).toThrowError(
       expect.objectContaining({ code: "ERR_MALFORMED_INPUT" }),
     );
+    expect(() => parseCanonicalJson("{}")).toThrowError(
+      expect.objectContaining({ code: "ERR_MALFORMED_INPUT" }),
+    );
+    expect(() => parseCanonicalJson('{"acf":1}')).toThrowError(
+      expect.objectContaining({ code: "ERR_MALFORMED_INPUT" }),
+    );
     expect(() => parseCanonicalJson('{"acf":"0.2"}')).toThrowError(
       expect.objectContaining({ code: "ERR_UNSUPPORTED" }),
     );
+    expect(() =>
+      parseCanonicalJson(
+        '{"acf":"0.1","kind":"proof","curve":"bn254","system":"groth16","hex":"00","extra":"x"}',
+      ),
+    ).toThrowError(expect.objectContaining({ code: "ERR_UNSUPPORTED" }));
     expect(() =>
       parseCanonicalJson(
         '{"acf":"0.1","kind":"unknown","curve":"bn254","system":"groth16","hex":"00"}',
@@ -101,6 +112,11 @@ describe("Groth16 objects, Envelope, and Canonical JSON in TypeScript", () => {
     expect(() =>
       parseCanonicalJson(
         '{"acf":"0.1","kind":"proof","curve":"bn254","system":"groth16","hex":"0x12"}',
+      ),
+    ).toThrowError(expect.objectContaining({ code: "ERR_MALFORMED_INPUT" }));
+    expect(() =>
+      parseCanonicalJson(
+        '{"acf":"0.1","kind":"proof","curve":"bn254","system":"groth16","hex":"AA"}',
       ),
     ).toThrowError(expect.objectContaining({ code: "ERR_MALFORMED_INPUT" }));
   });

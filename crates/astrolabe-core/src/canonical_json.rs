@@ -60,11 +60,15 @@ pub fn parse_canonical_json(input: &str) -> Result<Envelope, AcfError> {
     let inner = trimmed
         .get(1..trimmed.len().saturating_sub(1))
         .ok_or(AcfError::MalformedInput)?;
+    let inner_trimmed = inner.trim();
+    if inner_trimmed.is_empty() {
+        return Err(AcfError::MalformedInput);
+    }
 
-    for entry in inner.split(',') {
+    for entry in inner_trimmed.split(',') {
         let entry = entry.trim();
         if entry.is_empty() {
-            continue;
+            return Err(AcfError::MalformedInput);
         }
         let mut colon_parts = entry.splitn(2, ':');
         let key_raw = colon_parts.next().ok_or(AcfError::MalformedInput)?.trim();
@@ -74,11 +78,36 @@ pub fn parse_canonical_json(input: &str) -> Result<Envelope, AcfError> {
         let val = unquote_str(val_raw)?;
 
         match key {
-            "acf" => acf = Some(val),
-            "kind" => kind = Some(val),
-            "curve" => curve = Some(val),
-            "system" => system = Some(val),
-            "hex" => hex = Some(val),
+            "acf" => {
+                if acf.is_some() {
+                    return Err(AcfError::MalformedInput);
+                }
+                acf = Some(val);
+            }
+            "kind" => {
+                if kind.is_some() {
+                    return Err(AcfError::MalformedInput);
+                }
+                kind = Some(val);
+            }
+            "curve" => {
+                if curve.is_some() {
+                    return Err(AcfError::MalformedInput);
+                }
+                curve = Some(val);
+            }
+            "system" => {
+                if system.is_some() {
+                    return Err(AcfError::MalformedInput);
+                }
+                system = Some(val);
+            }
+            "hex" => {
+                if hex.is_some() {
+                    return Err(AcfError::MalformedInput);
+                }
+                hex = Some(val);
+            }
             _ => return Err(AcfError::Unsupported),
         }
     }
@@ -164,4 +193,55 @@ pub(crate) fn hex_to_bytes_lowercase(hex: &str) -> Result<Vec<u8>, AcfError> {
         bytes.push(byte);
     }
     Ok(bytes)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rejects_malformed_and_unsupported_canonical_json() {
+        assert_eq!(parse_canonical_json("{}"), Err(AcfError::MalformedInput));
+        assert_eq!(parse_canonical_json("{,}"), Err(AcfError::MalformedInput));
+        assert_eq!(
+            parse_canonical_json(
+                r#"{"acf":"0.1","kind":"proof","curve":"bn254","system":"groth16","hex":"00",}"#
+            ),
+            Err(AcfError::MalformedInput)
+        );
+        assert_eq!(
+            parse_canonical_json(
+                r#"{"acf":"0.1","acf":"0.1","kind":"proof","curve":"bn254","system":"groth16","hex":"00"}"#
+            ),
+            Err(AcfError::MalformedInput)
+        );
+        assert_eq!(
+            parse_canonical_json(
+                r#"{"acf":"0.1","kind":"proof","curve":"bn254","system":"groth16","hex":"00","extra":"x"}"#
+            ),
+            Err(AcfError::Unsupported)
+        );
+        assert_eq!(
+            parse_canonical_json(
+                r#"{"kind":"proof","curve":"bn254","system":"groth16","hex":"00"}"#
+            ),
+            Err(AcfError::MalformedInput)
+        );
+        assert_eq!(
+            parse_canonical_json(r#"{"acf":"0.2"}"#),
+            Err(AcfError::Unsupported)
+        );
+        assert_eq!(
+            parse_canonical_json(
+                r#"{"acf":"0.1","kind":"proof","curve":"bn254","system":"groth16","hex":"AA"}"#
+            ),
+            Err(AcfError::MalformedInput)
+        );
+        assert_eq!(
+            parse_canonical_json(
+                r#"{"acf":"0.1","kind":"proof","curve":"bn254","system":"groth16","hex":"0x00"}"#
+            ),
+            Err(AcfError::MalformedInput)
+        );
+    }
 }
