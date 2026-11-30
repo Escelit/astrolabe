@@ -717,3 +717,163 @@ fn test_cli_verify_and_profile_zero_public_inputs() {
 
     let _ = std::fs::remove_dir_all(&temp_dir);
 }
+
+#[test]
+fn test_cli_export_validation_and_soroban_args_vk() {
+    let temp_dir = std::env::temp_dir().join("astrolabe_test_export_validation");
+    let _ = std::fs::remove_dir_all(&temp_dir);
+    std::fs::create_dir_all(&temp_dir).unwrap();
+
+    let proof_path = get_fixture_path("multiplier2/proof.json");
+    let vk_path = get_fixture_path("multiplier2/verification_key.json");
+    let pub_path = get_fixture_path("multiplier2/public.json");
+    let wrong_pub_path = get_fixture_path("square/public.json");
+
+    // 1. --out with multiple artifacts fails cleanly
+    let out_file = temp_dir.join("out.hex");
+    let multi_out = get_cli_bin()
+        .args([
+            "export",
+            "--proof",
+            proof_path.to_str().unwrap(),
+            "--vk",
+            vk_path.to_str().unwrap(),
+            "--out",
+            out_file.to_str().unwrap(),
+        ])
+        .output()
+        .expect("Failed to execute export");
+    assert!(!multi_out.status.success());
+    assert!(String::from_utf8_lossy(&multi_out.stderr).contains("--out-dir"));
+
+    // 2. soroban-args with --vk includes --vk and verify_with_vk
+    let soroban_vk = get_cli_bin()
+        .args([
+            "export",
+            "--vk",
+            vk_path.to_str().unwrap(),
+            "--proof",
+            proof_path.to_str().unwrap(),
+            "--public",
+            pub_path.to_str().unwrap(),
+            "--format",
+            "soroban-args",
+        ])
+        .output()
+        .expect("Failed to execute export soroban-args with vk");
+    assert!(soroban_vk.status.success());
+    let stdout = String::from_utf8_lossy(&soroban_vk.stdout);
+    assert!(stdout.contains("--vk 0c728c8c242d4b792f7b625c3173ae4f"));
+    assert!(stdout.contains("verify_with_vk \\"));
+
+    // 3. soroban-args with mismatched vk and public inputs fails with ERR_PUBLIC_INPUT_COUNT
+    let mismatch_out = get_cli_bin()
+        .args([
+            "export",
+            "--vk",
+            vk_path.to_str().unwrap(),
+            "--public",
+            wrong_pub_path.to_str().unwrap(),
+            "--format",
+            "soroban-args",
+        ])
+        .output()
+        .expect("Failed to execute export soroban-args mismatch");
+    assert!(!mismatch_out.status.success());
+    assert!(String::from_utf8_lossy(&mismatch_out.stderr).contains("ERR_PUBLIC_INPUT_COUNT"));
+
+    // 4. Rejects invalid canonical JSON (bad acf version / uppercase hex)
+    let bad_cjson_path = temp_dir.join("bad_canonical.json");
+    std::fs::write(
+        &bad_cjson_path,
+        r#"{"acf":"0.1","kind":"proof","curve":"bn254","system":"groth16","hex":"AA"}"#,
+    )
+    .unwrap();
+    let bad_cjson_out = get_cli_bin()
+        .args(["export", "--proof", bad_cjson_path.to_str().unwrap()])
+        .output()
+        .expect("Failed to execute export bad canonical json");
+    assert!(!bad_cjson_out.status.success());
+
+    let _ = std::fs::remove_dir_all(&temp_dir);
+}
+
+#[test]
+fn test_cli_gen_verifier_rejects_invalid_ident() {
+    let vk_path = get_fixture_path("square/verification_key.json");
+    let temp_dir = std::env::temp_dir().join("astrolabe_test_invalid_ident");
+    let _ = std::fs::remove_dir_all(&temp_dir);
+
+    for bad_name in ["123-bad", "struct", "_"] {
+        let out_file = temp_dir.join("out.rs");
+        let output = get_cli_bin()
+            .args([
+                "gen-verifier",
+                "--vk",
+                vk_path.to_str().unwrap(),
+                "--name",
+                bad_name,
+                "--out",
+                out_file.to_str().unwrap(),
+            ])
+            .output()
+            .expect("Failed to execute gen-verifier");
+        assert!(
+            !output.status.success(),
+            "Expected gen-verifier to reject '{bad_name}'"
+        );
+        assert!(
+            String::from_utf8_lossy(&output.stderr).contains("Invalid Rust contract identifier")
+        );
+    }
+}
+
+#[test]
+fn test_cli_verify_json_output() {
+    let proof_path = get_fixture_path("multiplier2/proof.json");
+    let vk_path = get_fixture_path("multiplier2/verification_key.json");
+    let pub_path = get_fixture_path("multiplier2/public.json");
+    let wrong_pub_path = get_fixture_path("square/public.json");
+
+    // 1. Valid proof -> JSON with valid=true
+    let ok_out = get_cli_bin()
+        .args([
+            "verify",
+            "--proof",
+            proof_path.to_str().unwrap(),
+            "--vk",
+            vk_path.to_str().unwrap(),
+            "--public",
+            pub_path.to_str().unwrap(),
+            "--json",
+        ])
+        .output()
+        .expect("Failed to execute verify --json");
+    assert!(ok_out.status.success());
+    let report: serde_json::Value =
+        serde_json::from_slice(&ok_out.stdout).expect("Failed to parse verify --json stdout");
+    assert_eq!(report["valid"], true);
+    assert_eq!(report["mode"], "local");
+    assert_eq!(report["n_public_inputs"], 2);
+    assert_eq!(report["ic_strategy"], "g1_msm");
+
+    // 2. Public input count mismatch -> exit failure + JSON with error_code
+    let err_out = get_cli_bin()
+        .args([
+            "verify",
+            "--proof",
+            proof_path.to_str().unwrap(),
+            "--vk",
+            vk_path.to_str().unwrap(),
+            "--public",
+            wrong_pub_path.to_str().unwrap(),
+            "--json",
+        ])
+        .output()
+        .expect("Failed to execute verify --json mismatch");
+    assert!(!err_out.status.success());
+    let err_report: serde_json::Value =
+        serde_json::from_slice(&err_out.stdout).expect("Failed to parse verify --json error");
+    assert_eq!(err_report["valid"], false);
+    assert_eq!(err_report["error_code"], "ERR_PUBLIC_INPUT_COUNT");
+}

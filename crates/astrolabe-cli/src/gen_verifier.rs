@@ -58,6 +58,62 @@ pub struct GenVerifierArgs {
     pub force: bool,
 }
 
+fn is_valid_rust_ident(name: &str) -> bool {
+    if name.is_empty() || name == "_" {
+        return false;
+    }
+    let mut chars = name.chars();
+    let Some(first) = chars.next() else {
+        return false;
+    };
+    if !(first.is_ascii_alphabetic() || first == '_') {
+        return false;
+    }
+    if !chars.all(|c| c.is_ascii_alphanumeric() || c == '_') {
+        return false;
+    }
+    !matches!(
+        name,
+        "as" | "async"
+            | "await"
+            | "break"
+            | "const"
+            | "continue"
+            | "crate"
+            | "dyn"
+            | "else"
+            | "enum"
+            | "extern"
+            | "false"
+            | "fn"
+            | "for"
+            | "if"
+            | "impl"
+            | "in"
+            | "let"
+            | "loop"
+            | "match"
+            | "mod"
+            | "move"
+            | "mut"
+            | "pub"
+            | "ref"
+            | "return"
+            | "self"
+            | "Self"
+            | "static"
+            | "struct"
+            | "super"
+            | "trait"
+            | "true"
+            | "type"
+            | "unsafe"
+            | "use"
+            | "where"
+            | "while"
+    )
+}
+
 pub fn run_gen_verifier(args: GenVerifierArgs) -> Result<(), CliError> {
     let artifact = load_artifact_from_path(&args.vk, Some(ArtifactKind::VerificationKey))?;
     let vk_bytes = match artifact {
@@ -70,8 +126,11 @@ pub fn run_gen_verifier(args: GenVerifierArgs) -> Result<(), CliError> {
     };
 
     let contract_name = args.name.trim();
-    if contract_name.is_empty() {
-        return Err(CliError::Other("Contract name cannot be empty".to_string()));
+    if !is_valid_rust_ident(contract_name) {
+        return Err(CliError::Other(format!(
+            "Invalid Rust contract identifier: '{}'",
+            contract_name
+        )));
     }
 
     let code = match args.template {

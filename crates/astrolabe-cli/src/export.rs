@@ -8,7 +8,8 @@ use astrolabe_core::risc0::{parse_risc0_receipt_json, Risc0PublicInputsMode};
 use astrolabe_core::snarkjs::{parse_snarkjs_proof, parse_snarkjs_public_inputs, parse_snarkjs_vk};
 use astrolabe_core::{
     decode_envelope, decode_proof, decode_public_inputs, decode_vk, encode_envelope, encode_proof,
-    encode_public_inputs, encode_vk, to_canonical_json, ArtifactKind, Envelope,
+    encode_public_inputs, encode_vk, parse_canonical_json, to_canonical_json, ArtifactKind,
+    Envelope,
 };
 use clap::ValueEnum;
 use std::fs;
@@ -284,34 +285,28 @@ pub(crate) fn load_artifact_with_options(
 
         // Canonical JSON?
         if trimmed.starts_with('{') && trimmed.contains("\"acf\"") {
-            if let Ok(canonical) = serde_json::from_str::<serde_json::Value>(trimmed) {
-                if let Some(hex_str) = canonical.get("hex").and_then(|v| v.as_str()) {
-                    let bytes = hex::decode(hex_str)
-                        .map_err(|e| CliError::Hex(path.display().to_string(), e))?;
-                    let kind_str = canonical
-                        .get("kind")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or_default();
-                    return match kind_str {
-                        "proof" => {
-                            let p = decode_proof(&bytes)?;
-                            Ok(LoadedArtifact::Proof(Box::new(p), bytes))
-                        }
-                        "verification_key" => {
-                            let vk = decode_vk(&bytes)?;
-                            Ok(LoadedArtifact::Vk(Box::new(vk), bytes))
-                        }
-                        "public_inputs" => {
-                            let pi = decode_public_inputs(&bytes)?;
-                            Ok(LoadedArtifact::PublicInputs(pi, bytes))
-                        }
-                        _ => Err(CliError::Other(format!(
-                            "Unknown canonical JSON kind: '{}'",
-                            kind_str
-                        ))),
-                    };
+            let env = parse_canonical_json(trimmed)?;
+            if let Some(expected) = expected_kind {
+                if env.kind != expected {
+                    return Err(CliError::Other(format!(
+                        "Canonical JSON artifact kind '{}' does not match expected '{:?}'",
+                        env.kind.as_str(),
+                        expected
+                    )));
                 }
             }
+            let payload_bytes = env.payload.encode();
+            return match env.payload {
+                astrolabe_core::EnvelopePayload::Proof(p) => {
+                    Ok(LoadedArtifact::Proof(Box::new(p), payload_bytes))
+                }
+                astrolabe_core::EnvelopePayload::VerificationKey(vk) => {
+                    Ok(LoadedArtifact::Vk(Box::new(vk), payload_bytes))
+                }
+                astrolabe_core::EnvelopePayload::PublicInputs(pi) => {
+                    Ok(LoadedArtifact::PublicInputs(pi, payload_bytes))
+                }
+            };
         }
 
         // Auto-detect RISC Zero receipt JSON
@@ -435,6 +430,15 @@ pub fn run_export(mut args: ExportArgs) -> Result<(), CliError> {
     if args.proof.is_none() && args.vk.is_none() && args.public.is_none() {
         return Err(CliError::MissingArgument(
             "At least one of --bundle, --proof, --vk, or --public must be provided".to_string(),
+        ));
+    }
+
+    let selected_count = usize::from(args.proof.is_some())
+        + usize::from(args.vk.is_some())
+        + usize::from(args.public.is_some());
+    if args.out.is_some() && args.format != ExportFormat::SorobanArgs && selected_count > 1 {
+        return Err(CliError::Other(
+            "Cannot use --out when exporting multiple artifacts; use --out-dir instead".to_string(),
         ));
     }
 
@@ -573,7 +577,24 @@ fn export_soroban_args(
     risc0_mode: Risc0PublicInputsMode,
 ) -> Result<(), CliError> {
     let mut proof_hex = String::new();
+    let mut vk_hex = String::new();
+    let mut loaded_vk: Option<astrolabe_core::VerificationKey> = None;
+    let mut loaded_pi: Option<astrolabe_core::PublicInputs> = None;
     let mut pub_signals_hex = Vec::new();
+    let mut has_public = false;
+
+    if let Some(ref path) = args.vk {
+        let artifact = load_artifact_with_options(
+            path,
+            Some(ArtifactKind::VerificationKey),
+            args.source,
+            risc0_mode,
+        )?;
+        if let LoadedArtifact::Vk(vk, bytes) = artifact {
+            vk_hex = hex::encode(bytes);
+            loaded_vk = Some(*vk);
+        }
+    }
 
     if let Some(ref path) = args.proof {
         let artifact =
@@ -590,35 +611,61 @@ fn export_soroban_args(
             args.source,
             risc0_mode,
         )?;
-        if let LoadedArtifact::PublicInputs(_, bytes) = artifact {
+        if let LoadedArtifact::PublicInputs(pi, bytes) = artifact {
+            has_public = true;
+            loaded_pi = Some(pi);
             for chunk in bytes.chunks_exact(32) {
                 pub_signals_hex.push(format!("\"{}\"", hex::encode(chunk)));
             }
         }
     }
 
+    if let (Some(vk), Some(pi)) = (&loaded_vk, &loaded_pi) {
+        vk.validate_public_inputs(pi)?;
+    }
+
     let pub_signals_json = format!("[{}]", pub_signals_hex.join(", "));
 
     println!("# Soroban CLI invocation arguments:");
+    if !vk_hex.is_empty() {
+        println!("--vk {}", vk_hex);
+    }
     if !proof_hex.is_empty() {
         println!("--proof {}", proof_hex);
     }
-    if !pub_signals_hex.is_empty() {
+    if has_public {
         println!("--public-inputs '{}'", pub_signals_json);
     }
     println!();
     println!("# Example Stellar CLI command:");
-    println!("stellar contract invoke \\");
-    println!("  --id <CONTRACT_ID> \\");
-    println!("  --source <IDENTITY> \\");
-    println!("  --network testnet \\");
-    println!("  -- \\");
-    println!("  verify \\");
-    if !proof_hex.is_empty() {
-        println!("  --proof {} \\", proof_hex);
+    let method_name = if !vk_hex.is_empty() {
+        "verify_with_vk"
+    } else {
+        "verify"
+    };
+    let mut invoke_lines = vec![
+        "stellar contract invoke".to_string(),
+        "  --id <CONTRACT_ID>".to_string(),
+        "  --source <IDENTITY>".to_string(),
+        "  --network testnet".to_string(),
+        "  --".to_string(),
+        format!("  {}", method_name),
+    ];
+    if !vk_hex.is_empty() {
+        invoke_lines.push(format!("  --vk {}", vk_hex));
     }
-    if !pub_signals_hex.is_empty() {
-        println!("  --public-inputs '{}'", pub_signals_json);
+    if !proof_hex.is_empty() {
+        invoke_lines.push(format!("  --proof {}", proof_hex));
+    }
+    if has_public {
+        invoke_lines.push(format!("  --public-inputs '{}'", pub_signals_json));
+    }
+    for (idx, line) in invoke_lines.iter().enumerate() {
+        if idx + 1 < invoke_lines.len() {
+            println!("{} \\", line);
+        } else {
+            println!("{}", line);
+        }
     }
 
     Ok(())
