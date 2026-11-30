@@ -2,9 +2,9 @@ use astrolabe_core::snarkjs::{parse_snarkjs_proof, parse_snarkjs_public_inputs, 
 use astrolabe_core::{encode_proof, encode_public_inputs, encode_vk, G1, G2};
 use astrolabe_verifier::{
     parse_proof, parse_vk, should_use_msm, verify_groth16_bytes,
-    verify_groth16_bytes_with_strategy, verify_groth16_slice, verify_groth16_struct, IcStrategy,
-    StoredVkVerifierContract, StoredVkVerifierContractClient, VerifierError, BN254_P_BE,
-    BN254_R_BE, G1_MSM_THRESHOLD,
+    verify_groth16_bytes_with_strategy, verify_groth16_slice, verify_groth16_slice_with_strategy,
+    verify_groth16_struct, IcStrategy, StoredVkVerifierContract, StoredVkVerifierContractClient,
+    VerifierError, BN254_P_BE, BN254_R_BE, G1_MSM_THRESHOLD,
 };
 use soroban_sdk::{
     crypto::bn254::{Bn254Fr, Bn254G1Affine},
@@ -418,4 +418,75 @@ fn test_verify_groth16_struct_all_circuits_and_negative_controls() {
             Err(VerifierError::PublicInputCount)
         );
     }
+}
+
+#[test]
+fn test_pre_host_g2_and_vk_canonical_validation() {
+    let env = Env::default();
+    let (vk_raw, proof_raw, signals_raw) = load_circuit("multiplier2");
+    let vk_bytes = Bytes::from_slice(&env, &vk_raw);
+    let mut pub_vec = Vec::new(&env);
+    for sig in &signals_raw {
+        pub_vec.push_back(BytesN::from_array(&env, sig));
+    }
+
+    // 1. Non-canonical B limb (>= p) -> NonCanonicalField in verify & parse_proof
+    for limb_offset in [64usize, 96, 128, 160] {
+        let mut bad_b = proof_raw;
+        bad_b[limb_offset..limb_offset + 32].copy_from_slice(&BN254_P_BE);
+        let bad_b_bn = BytesN::from_array(&env, &bad_b);
+        assert_eq!(
+            verify_groth16_bytes(&env, &vk_bytes, &bad_b_bn, &pub_vec),
+            Err(VerifierError::NonCanonicalField)
+        );
+        assert_eq!(
+            parse_proof(&env, &bad_b_bn),
+            Err(VerifierError::NonCanonicalField)
+        );
+    }
+
+    // 2. CAP-0074 flag bit 0x80 set on B byte 0 -> NonCanonicalField (no host trap)
+    let mut flagged_b = proof_raw;
+    flagged_b[64] |= 0x80;
+    let flagged_b_bn = BytesN::from_array(&env, &flagged_b);
+    assert_eq!(
+        verify_groth16_bytes(&env, &vk_bytes, &flagged_b_bn, &pub_vec),
+        Err(VerifierError::NonCanonicalField)
+    );
+    assert_eq!(
+        parse_proof(&env, &flagged_b_bn),
+        Err(VerifierError::NonCanonicalField)
+    );
+
+    // 3. parse_vk rejects non-canonical alpha, beta, gamma, delta, and IC[i]
+    for vk_offset in [0usize, 64, 192, 320, 452] {
+        let mut bad_vk = vk_raw.clone();
+        bad_vk[vk_offset..vk_offset + 32].copy_from_slice(&BN254_P_BE);
+        assert_eq!(
+            parse_vk(&env, &Bytes::from_slice(&env, &bad_vk)),
+            Err(VerifierError::NonCanonicalField)
+        );
+    }
+
+    // 4. parse_vk allows all-zero infinity IC[i] per Spec Section 9 Rule 6
+    let mut inf_ic_vk = vk_raw.clone();
+    inf_ic_vk[452..516].fill(0);
+    assert!(parse_vk(&env, &Bytes::from_slice(&env, &inf_ic_vk)).is_ok());
+
+    // 5. verify_groth16_slice_with_strategy works for Iterative and Msm
+    let proof_bn = BytesN::from_array(&env, &proof_raw);
+    assert_eq!(
+        verify_groth16_slice_with_strategy(
+            &env,
+            &vk_raw,
+            &proof_bn,
+            &pub_vec,
+            IcStrategy::Iterative
+        ),
+        Ok(true)
+    );
+    assert_eq!(
+        verify_groth16_slice_with_strategy(&env, &vk_raw, &proof_bn, &pub_vec, IcStrategy::Msm),
+        Ok(true)
+    );
 }

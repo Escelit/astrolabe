@@ -7,7 +7,10 @@
 
 #![cfg(any(not(target_family = "wasm"), feature = "stored-contract"))]
 
-use crate::{parse_vk, read_admin, require_admin, verify_groth16_bytes, VerifierError};
+use crate::{
+    parse_vk, read_admin, require_admin, require_canonical_scalar, verify_groth16_bytes,
+    VerifierError,
+};
 use soroban_sdk::{
     contract, contractimpl, contracttype, symbol_short, Address, Bytes, BytesN, Env, Symbol, Vec,
 };
@@ -51,7 +54,11 @@ impl MerkleMembershipContract {
         if env.storage().instance().has(&STORAGE_KEY_ADMIN) {
             return Err(VerifierError::Unsupported);
         }
-        let _parsed = parse_vk(&env, &vk)?;
+        let parsed = parse_vk(&env, &vk)?;
+        if parsed.ic.len() != 2 {
+            return Err(VerifierError::PublicInputCount);
+        }
+        require_canonical_scalar(&root)?;
         env.storage().instance().set(&STORAGE_KEY_ADMIN, &admin);
         env.storage().instance().set(&STORAGE_KEY_VK, &vk);
         env.storage().instance().set(&STORAGE_KEY_ROOT, &root);
@@ -61,6 +68,7 @@ impl MerkleMembershipContract {
     /// Updates the authorized Merkle root. Requires admin authorization.
     pub fn set_root(env: Env, admin: Address, new_root: BytesN<32>) -> Result<(), VerifierError> {
         require_admin(&env, &admin)?;
+        require_canonical_scalar(&new_root)?;
         env.storage().instance().set(&STORAGE_KEY_ROOT, &new_root);
         Ok(())
     }
@@ -76,7 +84,10 @@ impl MerkleMembershipContract {
     /// Updates the stored verification key. Requires admin authorization.
     pub fn set_vk(env: Env, admin: Address, vk: Bytes) -> Result<(), VerifierError> {
         require_admin(&env, &admin)?;
-        let _parsed = parse_vk(&env, &vk)?;
+        let parsed = parse_vk(&env, &vk)?;
+        if parsed.ic.len() != 2 {
+            return Err(VerifierError::PublicInputCount);
+        }
         env.storage().instance().set(&STORAGE_KEY_VK, &vk);
         Ok(())
     }
@@ -147,7 +158,12 @@ impl PrivateVoteContract {
         if env.storage().instance().has(&STORAGE_KEY_ADMIN) {
             return Err(VerifierError::Unsupported);
         }
-        let _parsed = parse_vk(&env, &vk)?;
+        let parsed = parse_vk(&env, &vk)?;
+        if parsed.ic.len() != 5 {
+            return Err(VerifierError::PublicInputCount);
+        }
+        require_canonical_scalar(&voter_root)?;
+        require_canonical_scalar(&proposal_id)?;
         env.storage().instance().set(&STORAGE_KEY_ADMIN, &admin);
         env.storage().instance().set(&STORAGE_KEY_VK, &vk);
         env.storage().instance().set(&STORAGE_KEY_ROOT, &voter_root);
@@ -223,6 +239,7 @@ impl PrivateVoteContract {
         voter_root: BytesN<32>,
     ) -> Result<(), VerifierError> {
         require_admin(&env, &admin)?;
+        require_canonical_scalar(&voter_root)?;
         env.storage().instance().set(&STORAGE_KEY_ROOT, &voter_root);
         Ok(())
     }
@@ -230,7 +247,10 @@ impl PrivateVoteContract {
     /// Updates the stored verification key. Requires admin authorization.
     pub fn set_vk(env: Env, admin: Address, vk: Bytes) -> Result<(), VerifierError> {
         require_admin(&env, &admin)?;
-        let _parsed = parse_vk(&env, &vk)?;
+        let parsed = parse_vk(&env, &vk)?;
+        if parsed.ic.len() != 5 {
+            return Err(VerifierError::PublicInputCount);
+        }
         env.storage().instance().set(&STORAGE_KEY_VK, &vk);
         Ok(())
     }
@@ -307,7 +327,11 @@ impl NullifierClaimContract {
         if env.storage().instance().has(&STORAGE_KEY_ADMIN) {
             return Err(VerifierError::Unsupported);
         }
-        let _parsed = parse_vk(&env, &vk)?;
+        let parsed = parse_vk(&env, &vk)?;
+        if parsed.ic.len() != 5 {
+            return Err(VerifierError::PublicInputCount);
+        }
+        require_canonical_scalar(&claim_root)?;
         env.storage().instance().set(&STORAGE_KEY_ADMIN, &admin);
         env.storage().instance().set(&STORAGE_KEY_VK, &vk);
         env.storage().instance().set(&STORAGE_KEY_ROOT, &claim_root);
@@ -370,6 +394,7 @@ impl NullifierClaimContract {
         claim_root: BytesN<32>,
     ) -> Result<(), VerifierError> {
         require_admin(&env, &admin)?;
+        require_canonical_scalar(&claim_root)?;
         env.storage().instance().set(&STORAGE_KEY_ROOT, &claim_root);
         Ok(())
     }
@@ -377,7 +402,10 @@ impl NullifierClaimContract {
     /// Updates the stored verification key. Requires admin authorization.
     pub fn set_vk(env: Env, admin: Address, vk: Bytes) -> Result<(), VerifierError> {
         require_admin(&env, &admin)?;
-        let _parsed = parse_vk(&env, &vk)?;
+        let parsed = parse_vk(&env, &vk)?;
+        if parsed.ic.len() != 5 {
+            return Err(VerifierError::PublicInputCount);
+        }
         env.storage().instance().set(&STORAGE_KEY_VK, &vk);
         Ok(())
     }

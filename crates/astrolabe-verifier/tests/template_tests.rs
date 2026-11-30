@@ -3,6 +3,7 @@ use astrolabe_core::{encode_proof, encode_vk, G1, G2};
 use astrolabe_verifier::{
     MerkleMembershipContract, MerkleMembershipContractClient, NullifierClaimContract,
     NullifierClaimContractClient, PrivateVoteContract, PrivateVoteContractClient, VerifierError,
+    BN254_R_BE,
 };
 use soroban_sdk::{
     crypto::bn254::{Bn254Fr, Bn254G1Affine},
@@ -254,4 +255,87 @@ fn test_nullifier_claim_contract_lifecycle() {
         Err(Ok(VerifierError::Unsupported))
     );
     client.set_claim_root(&new_admin, &claim_root);
+}
+
+#[test]
+fn test_templates_reject_wrong_ic_count_and_non_canonical_roots() {
+    let env = Env::default();
+    env.mock_all_auths();
+
+    let admin = Address::generate(&env);
+    let (vk_1_pub_raw, _) = load_circuit("square"); // n_ic = 2 (1 public input)
+    let (vk_2_pub_raw, _) = load_circuit("multiplier2"); // n_ic = 3 (2 public inputs)
+    let vk_1_pub = Bytes::from_slice(&env, &vk_1_pub_raw);
+    let vk_2_pub = Bytes::from_slice(&env, &vk_2_pub_raw);
+
+    let (vk_4_pub, _) = build_valid_4_input_vk_and_proof(&env, &[[0x01; 32]; 4]);
+    let canonical_root = BytesN::from_array(&env, &[0x01u8; 32]);
+    let non_canonical_scalar = BytesN::from_array(&env, &BN254_R_BE);
+
+    // 1. MerkleMembershipContract expects n_ic == 2
+    let merkle_id = env.register(MerkleMembershipContract, ());
+    let merkle = MerkleMembershipContractClient::new(&env, &merkle_id);
+    assert_eq!(
+        merkle.try_initialize(&admin, &vk_2_pub, &canonical_root),
+        Err(Ok(VerifierError::PublicInputCount))
+    );
+    assert_eq!(
+        merkle.try_initialize(&admin, &vk_1_pub, &non_canonical_scalar),
+        Err(Ok(VerifierError::NonCanonicalField))
+    );
+    merkle.initialize(&admin, &vk_1_pub, &canonical_root);
+    assert_eq!(
+        merkle.try_set_vk(&admin, &vk_2_pub),
+        Err(Ok(VerifierError::PublicInputCount))
+    );
+    assert_eq!(
+        merkle.try_set_root(&admin, &non_canonical_scalar),
+        Err(Ok(VerifierError::NonCanonicalField))
+    );
+
+    // 2. PrivateVoteContract expects n_ic == 5
+    let vote_id = env.register(PrivateVoteContract, ());
+    let vote = PrivateVoteContractClient::new(&env, &vote_id);
+    assert_eq!(
+        vote.try_initialize(&admin, &vk_1_pub, &canonical_root, &canonical_root),
+        Err(Ok(VerifierError::PublicInputCount))
+    );
+    assert_eq!(
+        vote.try_initialize(&admin, &vk_4_pub, &non_canonical_scalar, &canonical_root),
+        Err(Ok(VerifierError::NonCanonicalField))
+    );
+    assert_eq!(
+        vote.try_initialize(&admin, &vk_4_pub, &canonical_root, &non_canonical_scalar),
+        Err(Ok(VerifierError::NonCanonicalField))
+    );
+    vote.initialize(&admin, &vk_4_pub, &canonical_root, &canonical_root);
+    assert_eq!(
+        vote.try_set_vk(&admin, &vk_1_pub),
+        Err(Ok(VerifierError::PublicInputCount))
+    );
+    assert_eq!(
+        vote.try_set_voter_root(&admin, &non_canonical_scalar),
+        Err(Ok(VerifierError::NonCanonicalField))
+    );
+
+    // 3. NullifierClaimContract expects n_ic == 5
+    let claim_id = env.register(NullifierClaimContract, ());
+    let claim = NullifierClaimContractClient::new(&env, &claim_id);
+    assert_eq!(
+        claim.try_initialize(&admin, &vk_1_pub, &canonical_root),
+        Err(Ok(VerifierError::PublicInputCount))
+    );
+    assert_eq!(
+        claim.try_initialize(&admin, &vk_4_pub, &non_canonical_scalar),
+        Err(Ok(VerifierError::NonCanonicalField))
+    );
+    claim.initialize(&admin, &vk_4_pub, &canonical_root);
+    assert_eq!(
+        claim.try_set_vk(&admin, &vk_1_pub),
+        Err(Ok(VerifierError::PublicInputCount))
+    );
+    assert_eq!(
+        claim.try_set_claim_root(&admin, &non_canonical_scalar),
+        Err(Ok(VerifierError::NonCanonicalField))
+    );
 }

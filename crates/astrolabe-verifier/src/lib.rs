@@ -143,6 +143,29 @@ fn has_canonical_g1_coords(arr: &[u8; 64]) -> bool {
     x < BN254_P_BE && y < BN254_P_BE
 }
 
+fn has_canonical_g2_coords(arr: &[u8; 128]) -> bool {
+    let mut limb = [0u8; 32];
+    let mut offset = 0usize;
+    while offset < 128 {
+        limb.copy_from_slice(&arr[offset..offset + 32]);
+        // BN254_P_BE[0] == 0x30 < 0x40, so limb < BN254_P_BE also ensures
+        // the top two CAP-0074 flag bits (0x80 | 0x40) on byte 0 are unset.
+        if limb >= BN254_P_BE {
+            return false;
+        }
+        offset += 32;
+    }
+    true
+}
+
+#[cfg(any(not(target_family = "wasm"), feature = "stored-contract"))]
+pub(crate) fn require_canonical_scalar(scalar: &BytesN<32>) -> Result<(), VerifierError> {
+    if scalar.to_array() >= BN254_R_BE {
+        return Err(VerifierError::NonCanonicalField);
+    }
+    Ok(())
+}
+
 fn slice_array_64(bytes: &Bytes, start: u32) -> [u8; 64] {
     let mut out = [0u8; 64];
     bytes.slice(start..start + 64).copy_into_slice(&mut out);
@@ -226,8 +249,11 @@ fn verify_groth16_inner(
         return Err(VerifierError::InvalidProof);
     }
 
-    // Spec Section 9 Rule 2: check A and C coordinates < p before host deserialization / negation.
-    if !has_canonical_g1_coords(a_arr) || !has_canonical_g1_coords(c_arr) {
+    // Spec Section 9 Rule 2: check A, B, and C coordinates < p before host deserialization / negation.
+    if !has_canonical_g1_coords(a_arr)
+        || !has_canonical_g2_coords(b_arr)
+        || !has_canonical_g1_coords(c_arr)
+    {
         return Err(VerifierError::NonCanonicalField);
     }
 
@@ -429,7 +455,8 @@ pub fn verify_groth16_struct_with_strategy(
     )
 }
 
-/// Strictly verifies a Groth16 proof against a static in-memory slice of ACF verification key bytes.
+/// Strictly verifies a Groth16 proof against a static in-memory slice of ACF verification key bytes
+/// using [`IcStrategy::Auto`].
 ///
 /// Intended for contracts with baked-in verification keys (`const VK_BYTES: &[u8] = &[...];`).
 pub fn verify_groth16_slice(
@@ -438,8 +465,20 @@ pub fn verify_groth16_slice(
     proof_bytes: &BytesN<256>,
     public_inputs: &Vec<BytesN<32>>,
 ) -> Result<bool, VerifierError> {
+    verify_groth16_slice_with_strategy(env, vk_slice, proof_bytes, public_inputs, IcStrategy::Auto)
+}
+
+/// Strictly verifies a Groth16 proof against a static in-memory slice of ACF verification key bytes
+/// with an explicit [`IcStrategy`].
+pub fn verify_groth16_slice_with_strategy(
+    env: &Env,
+    vk_slice: &[u8],
+    proof_bytes: &BytesN<256>,
+    public_inputs: &Vec<BytesN<32>>,
+    strategy: IcStrategy,
+) -> Result<bool, VerifierError> {
     let vk_bytes = Bytes::from_slice(env, vk_slice);
-    verify_groth16_bytes(env, &vk_bytes, proof_bytes, public_inputs)
+    verify_groth16_bytes_with_strategy(env, &vk_bytes, proof_bytes, public_inputs, strategy)
 }
 
 /// Parses raw ACF verification key bytes into a structured [`Groth16Vk`].
@@ -470,11 +509,22 @@ pub fn parse_vk(env: &Env, vk_bytes: &Bytes) -> Result<Groth16Vk, VerifierError>
     vk_bytes.slice(192..320).copy_into_slice(&mut gamma_arr);
     vk_bytes.slice(320..448).copy_into_slice(&mut delta_arr);
 
+    if !has_canonical_g1_coords(&alpha_arr)
+        || !has_canonical_g2_coords(&beta_arr)
+        || !has_canonical_g2_coords(&gamma_arr)
+        || !has_canonical_g2_coords(&delta_arr)
+    {
+        return Err(VerifierError::NonCanonicalField);
+    }
+
     let mut ic_vec = Vec::new(env);
     let mut offset = 452u32;
     for _ in 0..n_ic {
         let mut pt = [0u8; 64];
         vk_bytes.slice(offset..offset + 64).copy_into_slice(&mut pt);
+        if !has_canonical_g1_coords(&pt) {
+            return Err(VerifierError::NonCanonicalField);
+        }
         ic_vec.push_back(BytesN::from_array(env, &pt));
         offset += 64;
     }
@@ -502,7 +552,8 @@ pub fn parse_proof(env: &Env, proof_bytes: &BytesN<256>) -> Result<Groth16Proof,
         return Err(VerifierError::InvalidProof);
     }
 
-    if !has_canonical_g1_coords(&a) || !has_canonical_g1_coords(&c) {
+    if !has_canonical_g1_coords(&a) || !has_canonical_g2_coords(&b) || !has_canonical_g1_coords(&c)
+    {
         return Err(VerifierError::NonCanonicalField);
     }
 
