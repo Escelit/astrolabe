@@ -52,6 +52,8 @@ Stellar Protocol 25 introduced native BN254 host functions (`bn254_g1_add`, `bn2
 | **3. Degenerate infinity points** | `bn254_multi_pairing_check` accepts all-zero infinity points (`[0u8; 64]` in $G_1$, `[0u8; 128]` in $G_2$) without trapping, allowing trivial forged proofs if unchecked. | Explicitly rejects infinity proof elements $A$, $B$, or $C$ (`ERR_INVALID_PROOF`) both off-chain and on-chain. |
 | **4. Unchecked $G_2$ twist & subgroup** | Off-chain tooling that skips $G_2$ twist-curve or prime-order-$r$ subgroup checks fails late with opaque host traps (`Error(Crypto, InvalidInput)`). | Performs complete Jacobian twist-curve validation (`ERR_NOT_ON_CURVE`) and $[r]P = \mathcal{O}$ subgroup checks (`ERR_NOT_IN_SUBGROUP`) off-chain. |
 
+> **Verified on Stellar Testnet (Protocol 29):** Every host behavior above is empirically confirmed against `soroban-sdk 29.0.1` and live Stellar Testnet transactions (contract `CBWJBCNFY2ZKBSQIS3BFJ4LGRQO2QTKQ7VOWEUNETTOGKUP4OXZ54TF4`, valid Groth16 TX `3d5683f2...`, aliased-scalar exploit control TX `7e789d10...`). See [`docs/phase1-findings.md`](docs/phase1-findings.md).
+
 ### Key Components
 
 - **Astrolabe Canonical Format ([`spec/spec.md`](spec/spec.md), `acf/1.0`):** Unambiguous big-endian byte layouts for `Fp` (32B), `Fr` (32B), `G1` (64B), `G2` (128B), `Proof` (256B), `VerificationKey` (`452 + 64 * n_ic` B), `PublicInputs` (`32 * n` B), and 12-byte `ASTR` envelopes.
@@ -356,7 +358,7 @@ make fuzz
 - **BN254 security margin:** The BN254 curve provides ~100 bits of classical security (below 128 bits). Document this assumption when designing high-value protocols.
 - **Public data only:** Astrolabe libraries process public proofs, verification keys, and public inputs. They never handle private witnesses, secret keys, or ceremony toxic waste.
 
-See [`docs/security-review.md`](docs/security-review.md) for details on Astrolabe's cryptographic invariants and validation rules. If you discover a security vulnerability, please do not open a public issue; contact the maintainers privately.
+See [`docs/security-review.md`](docs/security-review.md) for details on Astrolabe's cryptographic invariants and validation rules. If you discover a security vulnerability, please follow [`SECURITY.md`](SECURITY.md) and report it privately instead of opening a public issue.
 
 ---
 
@@ -373,6 +375,6 @@ Astrolabe complements existing Stellar zero-knowledge projects:
 
 ## Contributing & License
 
-Contributions are welcome! Please read [`AGENTS.md`](AGENTS.md) for our engineering and testing standards (vector-first development, zero `unwrap`/`panic!` in library code, and differential verification).
+Contributions are welcome! Please read [`CONTRIBUTING.md`](CONTRIBUTING.md) for setup, verification commands, and PR guidelines, and [`AGENTS.md`](AGENTS.md) for our engineering and testing standards (vector-first development, zero `unwrap`/`panic!` in library code, and differential verification).
 
 Code is dual-licensed under **MIT OR Apache-2.0** (see [`LICENSE`](LICENSE)). Specification text is licensed under **CC-BY-4.0**.

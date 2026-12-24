@@ -1,0 +1,37 @@
+name: Feature Request
+description: Propose an improvement, adapter, contract template, or tooling enhancement.
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - astrolabe-core (Rust)
+        - astrolabe-verifier (Soroban contracts)
+        - astrolabe-cli
+        - astrolabe-ts (TypeScript SDK)
+        - Examples / Tutorials
+        - Documentation
+    validations:
+      required: true
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem / Stellar Use Case
+      description: What problem does this solve for Stellar / Soroban ZK developers?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed Solution
+      description: Describe the API, CLI command, or behavior you'd like to see.
+    validations:
+      required: true
+  - type: textarea
+    id: notes
+    attributes:
+      label: Additional Context
+      description: Links to CAPs, proving toolchains, or spec sections if relevant.
