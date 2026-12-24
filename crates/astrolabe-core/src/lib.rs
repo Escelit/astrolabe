@@ -23,10 +23,12 @@ mod canonical_json;
 mod curve;
 mod envelope;
 mod field;
+pub mod gnark;
 mod groth16;
 pub mod noir;
 pub mod risc0;
 pub mod snarkjs;
+pub mod sp1;
 mod uint256;
 
 use core::fmt;
@@ -40,6 +42,10 @@ pub use envelope::{
 pub use field::{
     decode_fp, decode_fr, encode_fp, encode_fr, Fp, Fp2, Fp2ComponentOrder, Fr, BN254_P_BE,
     BN254_R_BE, FP2_BYTE_LEN, FP2_COMPONENT_ORDER, FP_BYTE_LEN, FR_BYTE_LEN,
+};
+pub use gnark::{
+    parse_gnark_proof, parse_gnark_proof_envelope, parse_gnark_public_inputs,
+    parse_gnark_public_inputs_envelope, parse_gnark_vk, parse_gnark_vk_envelope,
 };
 pub use groth16::{
     decode_proof, decode_public_inputs, decode_vk, encode_proof, encode_public_inputs, encode_vk,
@@ -59,6 +65,10 @@ pub use snarkjs::{
     parse_dec_fp, parse_dec_fr, parse_hex_bytes_32, parse_num_fp, parse_num_fr,
     parse_snarkjs_proof, parse_snarkjs_proof_envelope, parse_snarkjs_public_inputs,
     parse_snarkjs_public_inputs_envelope, parse_snarkjs_vk, parse_snarkjs_vk_envelope,
+};
+pub use sp1::{
+    hash_sp1_public_values, map_sp1_proof, map_sp1_public_inputs, parse_sp1_proof_envelope,
+    parse_sp1_public_inputs_envelope, parse_sp1_receipt_json, Sp1Receipt,
 };
 
 /// Canonical error codes defined by ACF Specification Section 11.

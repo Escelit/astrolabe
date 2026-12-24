@@ -14,6 +14,8 @@ export * from "./groth16.js";
 export * from "./envelope.js";
 export * from "./canonical-json.js";
 export * from "./snarkjs.js";
+export * from "./gnark.js";
 export * from "./noir.js";
 export * from "./risc0.js";
+export * from "./sp1.js";
 export * from "./soroban.js";
