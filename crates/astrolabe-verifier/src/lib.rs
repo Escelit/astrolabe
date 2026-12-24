@@ -178,6 +178,38 @@ fn slice_array_128(bytes: &Bytes, start: u32) -> [u8; 128] {
     out
 }
 
+fn parse_vk_n_ic(vk_bytes: &Bytes) -> Result<u32, VerifierError> {
+    let vk_len = vk_bytes.len();
+    if vk_len < 452 || !(vk_len - 452).is_multiple_of(64) {
+        return Err(VerifierError::BadLength);
+    }
+
+    let mut n_ic_buf = [0u8; 4];
+    vk_bytes.slice(448..452).copy_into_slice(&mut n_ic_buf);
+    let n_ic = u32::from_be_bytes(n_ic_buf);
+    if n_ic == 0 {
+        return Err(VerifierError::PublicInputCount);
+    }
+    let expected_vk_len = 452u32
+        .checked_add(n_ic.checked_mul(64).ok_or(VerifierError::BadLength)?)
+        .ok_or(VerifierError::BadLength)?;
+    if vk_len != expected_vk_len {
+        return Err(VerifierError::BadLength);
+    }
+    Ok(n_ic)
+}
+
+fn split_proof_arrays(proof_bytes: &BytesN<256>) -> ([u8; 64], [u8; 128], [u8; 64]) {
+    let arr = proof_bytes.to_array();
+    let mut a = [0u8; 64];
+    let mut b = [0u8; 128];
+    let mut c = [0u8; 64];
+    a.copy_from_slice(&arr[0..64]);
+    b.copy_from_slice(&arr[64..192]);
+    c.copy_from_slice(&arr[192..256]);
+    (a, b, c)
+}
+
 /// Strategy for computing the Groth16 public-input linear combination
 /// `vk_x = IC[0] + sum(s_i * IC[i + 1])` (ACF Spec Section 8 Step 2).
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
@@ -353,35 +385,13 @@ pub fn verify_groth16_bytes_with_strategy(
     public_inputs: &Vec<BytesN<32>>,
     strategy: IcStrategy,
 ) -> Result<bool, VerifierError> {
-    let vk_len = vk_bytes.len();
-    if vk_len < 452 || !(vk_len - 452).is_multiple_of(64) {
-        return Err(VerifierError::BadLength);
-    }
-
-    let mut n_ic_buf = [0u8; 4];
-    vk_bytes.slice(448..452).copy_into_slice(&mut n_ic_buf);
-    let n_ic = u32::from_be_bytes(n_ic_buf);
-    if n_ic == 0 {
-        return Err(VerifierError::PublicInputCount);
-    }
-    let expected_vk_len = 452u32
-        .checked_add(n_ic.checked_mul(64).ok_or(VerifierError::BadLength)?)
-        .ok_or(VerifierError::BadLength)?;
-    if vk_len != expected_vk_len {
-        return Err(VerifierError::BadLength);
-    }
+    let n_ic = parse_vk_n_ic(vk_bytes)?;
 
     if public_inputs.len().checked_add(1) != Some(n_ic) {
         return Err(VerifierError::PublicInputCount);
     }
 
-    let proof_arr = proof_bytes.to_array();
-    let mut a_arr = [0u8; 64];
-    let mut b_arr = [0u8; 128];
-    let mut c_arr = [0u8; 64];
-    a_arr.copy_from_slice(&proof_arr[0..64]);
-    b_arr.copy_from_slice(&proof_arr[64..192]);
-    c_arr.copy_from_slice(&proof_arr[192..256]);
+    let (a_arr, b_arr, c_arr) = split_proof_arrays(proof_bytes);
 
     let alpha = Bn254G1Affine::from_array(env, &slice_array_64(vk_bytes, 0));
     let beta = Bn254G2Affine::from_array(env, &slice_array_128(vk_bytes, 64));
@@ -483,22 +493,7 @@ pub fn verify_groth16_slice_with_strategy(
 
 /// Parses raw ACF verification key bytes into a structured [`Groth16Vk`].
 pub fn parse_vk(env: &Env, vk_bytes: &Bytes) -> Result<Groth16Vk, VerifierError> {
-    let vk_len = vk_bytes.len();
-    if vk_len < 452 || !(vk_len - 452).is_multiple_of(64) {
-        return Err(VerifierError::BadLength);
-    }
-    let mut n_ic_buf = [0u8; 4];
-    vk_bytes.slice(448..452).copy_into_slice(&mut n_ic_buf);
-    let n_ic = u32::from_be_bytes(n_ic_buf);
-    if n_ic == 0 {
-        return Err(VerifierError::PublicInputCount);
-    }
-    let expected_len = 452u32
-        .checked_add(n_ic.checked_mul(64).ok_or(VerifierError::BadLength)?)
-        .ok_or(VerifierError::BadLength)?;
-    if vk_len != expected_len {
-        return Err(VerifierError::BadLength);
-    }
+    let n_ic = parse_vk_n_ic(vk_bytes)?;
 
     let mut alpha_arr = [0u8; 64];
     let mut beta_arr = [0u8; 128];
@@ -540,13 +535,7 @@ pub fn parse_vk(env: &Env, vk_bytes: &Bytes) -> Result<Groth16Vk, VerifierError>
 
 /// Parses a 256-byte ACF Groth16 proof into a structured [`Groth16Proof`].
 pub fn parse_proof(env: &Env, proof_bytes: &BytesN<256>) -> Result<Groth16Proof, VerifierError> {
-    let arr = proof_bytes.to_array();
-    let mut a = [0u8; 64];
-    let mut b = [0u8; 128];
-    let mut c = [0u8; 64];
-    a.copy_from_slice(&arr[0..64]);
-    b.copy_from_slice(&arr[64..192]);
-    c.copy_from_slice(&arr[192..256]);
+    let (a, b, c) = split_proof_arrays(proof_bytes);
 
     if is_all_zero(&a) || is_all_zero(&b) || is_all_zero(&c) {
         return Err(VerifierError::InvalidProof);

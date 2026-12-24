@@ -877,3 +877,37 @@ fn test_cli_verify_json_output() {
     assert_eq!(err_report["valid"], false);
     assert_eq!(err_report["error_code"], "ERR_PUBLIC_INPUT_COUNT");
 }
+
+#[test]
+fn test_cli_gen_verifier_template_package_readme() {
+    let vk_path = get_fixture_path("square/verification_key.json");
+    let temp_dir = std::env::temp_dir().join("astrolabe_test_gen_template_pkg");
+    let _ = std::fs::remove_dir_all(&temp_dir);
+
+    let output = get_cli_bin()
+        .args([
+            "gen-verifier",
+            "--vk",
+            vk_path.to_str().unwrap(),
+            "--template",
+            "merkle-membership",
+            "--name",
+            "MembershipVerifier",
+            "--out",
+            temp_dir.to_str().unwrap(),
+            "--force",
+        ])
+        .output()
+        .expect("Failed to execute gen-verifier");
+
+    assert!(output.status.success());
+    let cargo_toml =
+        std::fs::read_to_string(temp_dir.join("Cargo.toml")).expect("Missing Cargo.toml");
+    assert!(cargo_toml.contains("stored-contract"));
+
+    let readme = std::fs::read_to_string(temp_dir.join("README.md")).expect("Missing README.md");
+    assert!(readme.contains("MerkleMembership"));
+    assert!(!readme.contains("Baked mode"));
+
+    let _ = std::fs::remove_dir_all(&temp_dir);
+}

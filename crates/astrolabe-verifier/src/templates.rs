@@ -20,6 +20,56 @@ const STORAGE_KEY_VK: Symbol = symbol_short!("vk");
 const STORAGE_KEY_ROOT: Symbol = symbol_short!("root");
 const STORAGE_KEY_PROPOSAL: Symbol = symbol_short!("proposal");
 
+fn init_admin_and_vk(
+    env: &Env,
+    admin: &Address,
+    vk: &Bytes,
+    expected_ic_len: u32,
+) -> Result<(), VerifierError> {
+    if env.storage().instance().has(&STORAGE_KEY_ADMIN) {
+        return Err(VerifierError::Unsupported);
+    }
+    let parsed = parse_vk(env, vk)?;
+    if parsed.ic.len() != expected_ic_len {
+        return Err(VerifierError::PublicInputCount);
+    }
+    env.storage().instance().set(&STORAGE_KEY_ADMIN, admin);
+    env.storage().instance().set(&STORAGE_KEY_VK, vk);
+    Ok(())
+}
+
+fn update_vk_with_ic_len(
+    env: &Env,
+    admin: &Address,
+    vk: &Bytes,
+    expected_ic_len: u32,
+) -> Result<(), VerifierError> {
+    require_admin(env, admin)?;
+    let parsed = parse_vk(env, vk)?;
+    if parsed.ic.len() != expected_ic_len {
+        return Err(VerifierError::PublicInputCount);
+    }
+    env.storage().instance().set(&STORAGE_KEY_VK, vk);
+    Ok(())
+}
+
+fn read_vk(env: &Env) -> Result<Bytes, VerifierError> {
+    env.storage()
+        .instance()
+        .get(&STORAGE_KEY_VK)
+        .ok_or(VerifierError::Unsupported)
+}
+
+fn transfer_admin_role(
+    env: &Env,
+    admin: &Address,
+    new_admin: &Address,
+) -> Result<(), VerifierError> {
+    require_admin(env, admin)?;
+    env.storage().instance().set(&STORAGE_KEY_ADMIN, new_admin);
+    Ok(())
+}
+
 /// Typed persistent storage keys for [`PrivateVoteContract`].
 #[contracttype]
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -51,16 +101,8 @@ impl MerkleMembershipContract {
         vk: Bytes,
         root: BytesN<32>,
     ) -> Result<(), VerifierError> {
-        if env.storage().instance().has(&STORAGE_KEY_ADMIN) {
-            return Err(VerifierError::Unsupported);
-        }
-        let parsed = parse_vk(&env, &vk)?;
-        if parsed.ic.len() != 2 {
-            return Err(VerifierError::PublicInputCount);
-        }
         require_canonical_scalar(&root)?;
-        env.storage().instance().set(&STORAGE_KEY_ADMIN, &admin);
-        env.storage().instance().set(&STORAGE_KEY_VK, &vk);
+        init_admin_and_vk(&env, &admin, &vk, 2)?;
         env.storage().instance().set(&STORAGE_KEY_ROOT, &root);
         Ok(())
     }
@@ -83,13 +125,7 @@ impl MerkleMembershipContract {
 
     /// Updates the stored verification key. Requires admin authorization.
     pub fn set_vk(env: Env, admin: Address, vk: Bytes) -> Result<(), VerifierError> {
-        require_admin(&env, &admin)?;
-        let parsed = parse_vk(&env, &vk)?;
-        if parsed.ic.len() != 2 {
-            return Err(VerifierError::PublicInputCount);
-        }
-        env.storage().instance().set(&STORAGE_KEY_VK, &vk);
-        Ok(())
+        update_vk_with_ic_len(&env, &admin, &vk, 2)
     }
 
     /// Returns the currently stored admin address.
@@ -103,17 +139,12 @@ impl MerkleMembershipContract {
         admin: Address,
         new_admin: Address,
     ) -> Result<(), VerifierError> {
-        require_admin(&env, &admin)?;
-        env.storage().instance().set(&STORAGE_KEY_ADMIN, &new_admin);
-        Ok(())
+        transfer_admin_role(&env, &admin, &new_admin)
     }
 
     /// Returns the currently stored verification key.
     pub fn get_vk(env: Env) -> Result<Bytes, VerifierError> {
-        env.storage()
-            .instance()
-            .get(&STORAGE_KEY_VK)
-            .ok_or(VerifierError::Unsupported)
+        read_vk(&env)
     }
 
     /// Verifies that a private leaf is included in the authorized Merkle root.
@@ -155,17 +186,9 @@ impl PrivateVoteContract {
         voter_root: BytesN<32>,
         proposal_id: BytesN<32>,
     ) -> Result<(), VerifierError> {
-        if env.storage().instance().has(&STORAGE_KEY_ADMIN) {
-            return Err(VerifierError::Unsupported);
-        }
-        let parsed = parse_vk(&env, &vk)?;
-        if parsed.ic.len() != 5 {
-            return Err(VerifierError::PublicInputCount);
-        }
         require_canonical_scalar(&voter_root)?;
         require_canonical_scalar(&proposal_id)?;
-        env.storage().instance().set(&STORAGE_KEY_ADMIN, &admin);
-        env.storage().instance().set(&STORAGE_KEY_VK, &vk);
+        init_admin_and_vk(&env, &admin, &vk, 5)?;
         env.storage().instance().set(&STORAGE_KEY_ROOT, &voter_root);
         env.storage()
             .instance()
@@ -246,13 +269,7 @@ impl PrivateVoteContract {
 
     /// Updates the stored verification key. Requires admin authorization.
     pub fn set_vk(env: Env, admin: Address, vk: Bytes) -> Result<(), VerifierError> {
-        require_admin(&env, &admin)?;
-        let parsed = parse_vk(&env, &vk)?;
-        if parsed.ic.len() != 5 {
-            return Err(VerifierError::PublicInputCount);
-        }
-        env.storage().instance().set(&STORAGE_KEY_VK, &vk);
-        Ok(())
+        update_vk_with_ic_len(&env, &admin, &vk, 5)
     }
 
     /// Returns the currently stored admin address.
@@ -266,9 +283,7 @@ impl PrivateVoteContract {
         admin: Address,
         new_admin: Address,
     ) -> Result<(), VerifierError> {
-        require_admin(&env, &admin)?;
-        env.storage().instance().set(&STORAGE_KEY_ADMIN, &new_admin);
-        Ok(())
+        transfer_admin_role(&env, &admin, &new_admin)
     }
 
     /// Returns the currently configured voter roll Merkle root.
@@ -289,10 +304,7 @@ impl PrivateVoteContract {
 
     /// Returns the stored verification key.
     pub fn get_vk(env: Env) -> Result<Bytes, VerifierError> {
-        env.storage()
-            .instance()
-            .get(&STORAGE_KEY_VK)
-            .ok_or(VerifierError::Unsupported)
+        read_vk(&env)
     }
 
     /// Returns `true` iff the specified nullifier has already voted.
@@ -324,16 +336,8 @@ impl NullifierClaimContract {
         vk: Bytes,
         claim_root: BytesN<32>,
     ) -> Result<(), VerifierError> {
-        if env.storage().instance().has(&STORAGE_KEY_ADMIN) {
-            return Err(VerifierError::Unsupported);
-        }
-        let parsed = parse_vk(&env, &vk)?;
-        if parsed.ic.len() != 5 {
-            return Err(VerifierError::PublicInputCount);
-        }
         require_canonical_scalar(&claim_root)?;
-        env.storage().instance().set(&STORAGE_KEY_ADMIN, &admin);
-        env.storage().instance().set(&STORAGE_KEY_VK, &vk);
+        init_admin_and_vk(&env, &admin, &vk, 5)?;
         env.storage().instance().set(&STORAGE_KEY_ROOT, &claim_root);
         Ok(())
     }
@@ -401,13 +405,7 @@ impl NullifierClaimContract {
 
     /// Updates the stored verification key. Requires admin authorization.
     pub fn set_vk(env: Env, admin: Address, vk: Bytes) -> Result<(), VerifierError> {
-        require_admin(&env, &admin)?;
-        let parsed = parse_vk(&env, &vk)?;
-        if parsed.ic.len() != 5 {
-            return Err(VerifierError::PublicInputCount);
-        }
-        env.storage().instance().set(&STORAGE_KEY_VK, &vk);
-        Ok(())
+        update_vk_with_ic_len(&env, &admin, &vk, 5)
     }
 
     /// Returns the currently stored admin address.
@@ -421,9 +419,7 @@ impl NullifierClaimContract {
         admin: Address,
         new_admin: Address,
     ) -> Result<(), VerifierError> {
-        require_admin(&env, &admin)?;
-        env.storage().instance().set(&STORAGE_KEY_ADMIN, &new_admin);
-        Ok(())
+        transfer_admin_role(&env, &admin, &new_admin)
     }
 
     /// Returns the currently authorized claim Merkle root.
@@ -436,10 +432,7 @@ impl NullifierClaimContract {
 
     /// Returns the stored verification key.
     pub fn get_vk(env: Env) -> Result<Bytes, VerifierError> {
-        env.storage()
-            .instance()
-            .get(&STORAGE_KEY_VK)
-            .ok_or(VerifierError::Unsupported)
+        read_vk(&env)
     }
 
     /// Returns `true` iff the specified claim nullifier has already been claimed.
