@@ -1,11 +1,13 @@
 //! Implementation of `astrolabe export` command.
 
 use crate::error::CliError;
+use astrolabe_core::gnark::{parse_gnark_proof, parse_gnark_public_inputs, parse_gnark_vk};
 use astrolabe_core::noir::{
     extract_noir_metadata, parse_noir_proof, parse_noir_public_inputs, parse_noir_vk,
 };
 use astrolabe_core::risc0::{parse_risc0_receipt_json, Risc0PublicInputsMode};
 use astrolabe_core::snarkjs::{parse_snarkjs_proof, parse_snarkjs_public_inputs, parse_snarkjs_vk};
+use astrolabe_core::sp1::parse_sp1_receipt_json;
 use astrolabe_core::{
     decode_envelope, decode_proof, decode_public_inputs, decode_vk, encode_envelope, encode_proof,
     encode_public_inputs, encode_vk, parse_canonical_json, to_canonical_json, ArtifactKind,
@@ -38,8 +40,12 @@ pub enum ArtifactSource {
     Snarkjs,
     /// Noir Groth16 artifacts (individual files or unified bundle).
     Noir,
+    /// gnark BN254 Groth16 JSON artifacts.
+    Gnark,
     /// RISC Zero Groth16 receipt/seal and journal artifacts.
     Risc0,
+    /// Succinct SP1 Groth16 receipt artifacts.
+    Sp1,
 }
 
 /// RISC Zero public input mapping mode.
@@ -151,6 +157,56 @@ pub(crate) fn load_artifact_with_options(
                     _ => {
                         let bytes = encode_proof(&receipt.proof).to_vec();
                         Ok(LoadedArtifact::Proof(Box::new(receipt.proof), bytes))
+                    }
+                };
+            }
+            ArtifactSource::Sp1 => {
+                let receipt = parse_sp1_receipt_json(trimmed)?;
+                return match expected_kind {
+                    Some(ArtifactKind::PublicInputs) => {
+                        let bytes = encode_public_inputs(&receipt.public_inputs);
+                        Ok(LoadedArtifact::PublicInputs(receipt.public_inputs, bytes))
+                    }
+                    Some(ArtifactKind::VerificationKey) => Err(CliError::Other(
+                        "SP1 receipts do not contain a verification key".to_string(),
+                    )),
+                    _ => {
+                        let bytes = encode_proof(&receipt.proof).to_vec();
+                        Ok(LoadedArtifact::Proof(Box::new(receipt.proof), bytes))
+                    }
+                };
+            }
+            ArtifactSource::Gnark => {
+                return match expected_kind {
+                    Some(ArtifactKind::Proof) => {
+                        let p = parse_gnark_proof(trimmed)?;
+                        let bytes = encode_proof(&p).to_vec();
+                        Ok(LoadedArtifact::Proof(Box::new(p), bytes))
+                    }
+                    Some(ArtifactKind::VerificationKey) => {
+                        let vk = parse_gnark_vk(trimmed)?;
+                        let bytes = encode_vk(&vk);
+                        Ok(LoadedArtifact::Vk(Box::new(vk), bytes))
+                    }
+                    Some(ArtifactKind::PublicInputs) => {
+                        let pi = parse_gnark_public_inputs(trimmed)?;
+                        let bytes = encode_public_inputs(&pi);
+                        Ok(LoadedArtifact::PublicInputs(pi, bytes))
+                    }
+                    None => {
+                        if trimmed.contains("\"Ar\"") || trimmed.contains("\"ar\"") {
+                            let p = parse_gnark_proof(trimmed)?;
+                            let bytes = encode_proof(&p).to_vec();
+                            Ok(LoadedArtifact::Proof(Box::new(p), bytes))
+                        } else if trimmed.contains("\"Alpha\"") || trimmed.contains("\"alpha\"") {
+                            let vk = parse_gnark_vk(trimmed)?;
+                            let bytes = encode_vk(&vk);
+                            Ok(LoadedArtifact::Vk(Box::new(vk), bytes))
+                        } else {
+                            let pi = parse_gnark_public_inputs(trimmed)?;
+                            let bytes = encode_public_inputs(&pi);
+                            Ok(LoadedArtifact::PublicInputs(pi, bytes))
+                        }
                     }
                 };
             }
@@ -309,6 +365,51 @@ pub(crate) fn load_artifact_with_options(
             };
         }
 
+        // Auto-detect SP1 Groth16 receipt JSON
+        if (trimmed.contains("\"vkey\"") || trimmed.contains("\"vkey_hash\""))
+            && (trimmed.contains("\"public_values\"")
+                || trimmed.contains("\"publicValues\"")
+                || trimmed.contains("\"committed_values_digest\""))
+        {
+            if let Ok(receipt) = parse_sp1_receipt_json(trimmed) {
+                if expected_kind == Some(ArtifactKind::PublicInputs) {
+                    let bytes = encode_public_inputs(&receipt.public_inputs);
+                    return Ok(LoadedArtifact::PublicInputs(receipt.public_inputs, bytes));
+                } else {
+                    let bytes = encode_proof(&receipt.proof).to_vec();
+                    return Ok(LoadedArtifact::Proof(Box::new(receipt.proof), bytes));
+                }
+            }
+        }
+
+        // Auto-detect gnark BN254 Groth16 JSON
+        if (trimmed.contains("\"Ar\"") && trimmed.contains("\"Bs\""))
+            || (trimmed.contains("\"Alpha\"") && trimmed.contains("\"Beta\""))
+            || trimmed.contains("\"Public\"")
+        {
+            match expected_kind {
+                Some(ArtifactKind::Proof) => {
+                    if let Ok(p) = parse_gnark_proof(trimmed) {
+                        let bytes = encode_proof(&p).to_vec();
+                        return Ok(LoadedArtifact::Proof(Box::new(p), bytes));
+                    }
+                }
+                Some(ArtifactKind::VerificationKey) => {
+                    if let Ok(vk) = parse_gnark_vk(trimmed) {
+                        let bytes = encode_vk(&vk);
+                        return Ok(LoadedArtifact::Vk(Box::new(vk), bytes));
+                    }
+                }
+                Some(ArtifactKind::PublicInputs) => {
+                    if let Ok(pi) = parse_gnark_public_inputs(trimmed) {
+                        let bytes = encode_public_inputs(&pi);
+                        return Ok(LoadedArtifact::PublicInputs(pi, bytes));
+                    }
+                }
+                None => {}
+            }
+        }
+
         // Auto-detect RISC Zero receipt JSON
         if trimmed.contains("\"seal\"")
             || (trimmed.contains("\"image_id\"") && trimmed.contains("\"journal\""))
@@ -393,7 +494,10 @@ pub(crate) fn expand_bundle_paths(
     let text = fs::read_to_string(bundle_path)
         .map_err(|e| CliError::Io(bundle_path.display().to_string(), e))?;
     if proof.is_none()
-        && (text.contains("\"proof\"") || text.contains("\"pi_a\"") || text.contains("\"seal\""))
+        && (text.contains("\"proof\"")
+            || text.contains("\"proof_bytes\"")
+            || text.contains("\"pi_a\"")
+            || text.contains("\"seal\""))
     {
         *proof = Some(bundle_path.to_path_buf());
     }
@@ -409,6 +513,9 @@ pub(crate) fn expand_bundle_paths(
     if public.is_none()
         && (text.contains("\"public_inputs\"")
             || text.contains("\"public\"")
+            || text.contains("\"public_values\"")
+            || text.contains("\"publicValues\"")
+            || text.contains("\"committed_values_digest\"")
             || text.contains("\"journal\"")
             || text.contains("\"journal_digest\"")
             || text.contains("\"journalDigest\""))

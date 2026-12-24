@@ -911,3 +911,125 @@ fn test_cli_gen_verifier_template_package_readme() {
 
     let _ = std::fs::remove_dir_all(&temp_dir);
 }
+
+#[test]
+fn test_cli_export_and_verify_gnark_and_sp1() {
+    let temp_dir = std::env::temp_dir().join("astrolabe_test_gnark_sp1_cli");
+    let _ = std::fs::remove_dir_all(&temp_dir);
+    std::fs::create_dir_all(&temp_dir).unwrap();
+
+    let snark_proof: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(get_fixture_path("multiplier2/proof.json")).unwrap(),
+    )
+    .unwrap();
+    let snark_vk: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(get_fixture_path("multiplier2/verification_key.json")).unwrap(),
+    )
+    .unwrap();
+    let snark_pub: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(get_fixture_path("multiplier2/public.json")).unwrap(),
+    )
+    .unwrap();
+
+    let g1_obj = |arr: &serde_json::Value| serde_json::json!({ "X": arr[0], "Y": arr[1] });
+    let g2_obj = |arr: &serde_json::Value| {
+        serde_json::json!({
+            "X": { "A0": arr[0][0], "A1": arr[0][1] },
+            "Y": { "A0": arr[1][0], "A1": arr[1][1] },
+        })
+    };
+
+    let gnark_proof_path = temp_dir.join("gnark_proof.json");
+    let gnark_vk_path = temp_dir.join("gnark_vk.json");
+    let gnark_pub_path = temp_dir.join("gnark_pub.json");
+
+    std::fs::write(
+        &gnark_proof_path,
+        serde_json::json!({
+            "Ar": g1_obj(&snark_proof["pi_a"]),
+            "Bs": g2_obj(&snark_proof["pi_b"]),
+            "Krs": g1_obj(&snark_proof["pi_c"]),
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let k_arr: Vec<serde_json::Value> = snark_vk["IC"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(g1_obj)
+        .collect();
+    std::fs::write(
+        &gnark_vk_path,
+        serde_json::json!({
+            "G1": { "Alpha": g1_obj(&snark_vk["vk_alpha_1"]), "K": k_arr },
+            "G2": {
+                "Beta": g2_obj(&snark_vk["vk_beta_2"]),
+                "Gamma": g2_obj(&snark_vk["vk_gamma_2"]),
+                "Delta": g2_obj(&snark_vk["vk_delta_2"]),
+            }
+        })
+        .to_string(),
+    )
+    .unwrap();
+    std::fs::write(
+        &gnark_pub_path,
+        serde_json::json!({ "Public": snark_pub }).to_string(),
+    )
+    .unwrap();
+
+    // Verify gnark artifacts locally via Soroban host simulation
+    let verify_out = get_cli_bin()
+        .args([
+            "verify",
+            "--toolchain",
+            "gnark",
+            "--proof",
+            gnark_proof_path.to_str().unwrap(),
+            "--vk",
+            gnark_vk_path.to_str().unwrap(),
+            "--public",
+            gnark_pub_path.to_str().unwrap(),
+            "--json",
+        ])
+        .output()
+        .expect("Failed to execute verify --toolchain gnark");
+    assert!(verify_out.status.success());
+    let report: serde_json::Value = serde_json::from_slice(&verify_out.stdout).unwrap();
+    assert_eq!(report["valid"], true);
+
+    // Export SP1 receipt bundle
+    let proof_raw = std::fs::read_to_string(get_fixture_path("multiplier2/proof.json")).unwrap();
+    let proof_bytes = astrolabe_core::encode_proof(
+        &astrolabe_core::snarkjs::parse_snarkjs_proof(&proof_raw).unwrap(),
+    );
+    let sp1_path = temp_dir.join("sp1_receipt.json");
+    std::fs::write(
+        &sp1_path,
+        serde_json::json!({
+            "proof_bytes": format!("0x{}", hex::encode(proof_bytes)),
+            "vkey": format!("0x{}", hex::encode([0x02u8; 32])),
+            "public_values": "0xdeadbeef",
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    let sp1_export = get_cli_bin()
+        .args([
+            "export",
+            "--source",
+            "sp1",
+            "--bundle",
+            sp1_path.to_str().unwrap(),
+            "--format",
+            "acf-hex",
+        ])
+        .output()
+        .expect("Failed to execute export --source sp1");
+    assert!(sp1_export.status.success());
+    let sp1_stdout = String::from_utf8_lossy(&sp1_export.stdout);
+    assert!(sp1_stdout.contains(&hex::encode(proof_bytes)));
+
+    let _ = std::fs::remove_dir_all(&temp_dir);
+}
