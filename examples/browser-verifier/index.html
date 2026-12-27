@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Astrolabe Browser Verifier &amp; Encoder</title>
+    <link rel="stylesheet" href="./styles.css" />
+  </head>
+  <body>
+    <main class="container">
+      <header>
+        <h1>Astrolabe Browser Verifier</h1>
+        <p>
+          Validate, encode, and format BN254 Groth16 proofs into
+          <code>acf/1.0</code> completely client-side using
+          <code>astrolabe-ts</code> (zero dependencies, pure <code>bigint</code>).
+        </p>
+      </header>
+
+      <section class="panel">
+        <div class="row">
+          <label for="toolchain">Toolchain</label>
+          <select id="toolchain">
+            <option value="snarkjs">snarkjs / Circom</option>
+            <option value="gnark">gnark (BN254 Groth16)</option>
+            <option value="noir">Noir (Groth16 JSON)</option>
+            <option value="sp1">Succinct SP1 (Receipt JSON)</option>
+          </select>
+
+          <button id="load-example" type="button">
+            Load Circom Multiplier Example
+          </button>
+        </div>
+
+        <label for="contract-id">Target Soroban Contract ID (Testnet)</label>
+        <input
+          id="contract-id"
+          type="text"
+          value="CBWJBCNFY2ZKBSQIS3BFJ4LGRQO2QTKQ7VOWEUNETTOGKUP4OXZ54TF4"
+        />
+
+        <div class="grid">
+          <div>
+            <label for="proof-input">Proof / Receipt JSON</label>
+            <textarea id="proof-input" rows="10" spellcheck="false"></textarea>
+          </div>
+          <div>
+            <label for="vk-input">Verification Key JSON (optional for SP1)</label>
+            <textarea id="vk-input" rows="10" spellcheck="false"></textarea>
+          </div>
+        </div>
+
+        <label for="public-input">Public Inputs JSON (optional if bundled)</label>
+        <textarea id="public-input" rows="4" spellcheck="false"></textarea>
+
+        <div class="row actions">
+          <button id="validate-btn" class="primary" type="button">
+            Validate &amp; Format for Soroban
+          </button>
+          <button id="copy-btn" type="button" disabled>
+            Copy Invoke Command
+          </button>
+        </div>
+      </section>
+
+      <section id="output-section" class="panel hidden">
+        <h2>Result</h2>
+        <div id="status" class="status"></div>
+        <label for="invoke-output"><code>stellar contract invoke</code> Command</label>
+        <pre id="invoke-output"></pre>
+        <label for="summary-output">Encoded ACF Summary</label>
+        <pre id="summary-output"></pre>
+      </section>
+    </main>
+
+    <script type="module" src="./app.js"></script>
+  </body>
+</html>
