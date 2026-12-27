@@ -1,7 +1,7 @@
 # Astrolabe Canonical Format (ACF) Specification
 
-**Status:** Final 1.0 (Audited and Hardened)
-**Version string:** `acf/1.0`
+**Status:** Final 1.1 (Audited and Hardened; BLS12-381 Extension Added)
+**Version string:** `acf/1.1`
 **License:** CC-BY-4.0 (text), MIT OR Apache-2.0 (reference code)
 
 > Authoritative specification for the Astrolabe Canonical Format (ACF). Ground-truth
@@ -428,9 +428,42 @@ every `valid/` vector.
 
 ## 17. Changelog
 
+- **1.1.0:** Added BLS12-381 curve extension (Section 18, `curve = 0x02`)
+  empirically verified against `soroban-sdk 29.0.1`, `soroban-env-host 29.0.1`,
+  and `ark-bls12-381 0.5.0` (`docs/phase12-bls12-findings.md`).
 - **1.0.0 (final):** Promoted to final 1.0 specification. Resolved all
   `[VERIFY]` items with testnet transaction hashes and host evidence.
   Documented confirmed Soroban SDK 29.0.1 types, silent reduction defense,
   and infinity rejection rules. Passed independent security review and fuzzing.
 - **0.1 (draft):** Initial draft. Groth16 on BN254, snarkjs/Circom mapping,
   Noir via Groth16 backend, envelope, validation rules, error codes.
+
+## 18. BLS12-381 Extension (`curve = 0x02`, `acf/1.1`)
+
+Empirical host ground truth recorded in `docs/phase12-bls12-findings.md`
+against `soroban-sdk 29.0.1`, `soroban-env-host 29.0.1`, and `ark-bls12-381 0.5.0`.
+
+| Constant / Object | Size | Value / Layout |
+| ----------------- | ---- | -------------- |
+| `p` (base field) | 48B | `0x1a0111ea397fe69a4b1ba7b6434bacd764774b84f38512bf6730d2a0f6b0f6241eabfffeb153ffffb9feffffffffaaab` |
+| `r` (scalar field) | 32B | `0x73eda753299d7d483339d80809a1d80553bda402fffe5bfeffffffff00000001` |
+| `Fp` | 48B | `be48(x)` with `x < p` (`ERR_NON_CANONICAL_FIELD` if `>= p`) |
+| `Fr` | 32B | `be32(s)` with `s < r` (`ERR_NON_CANONICAL_FIELD` if `>= r`) |
+| `G1` | 96B | `be48(x) ‖ be48(y)`; infinity is `0x40` followed by 95 zero bytes |
+| `G2` | 192B | `be48(x.c1) ‖ be48(x.c0) ‖ be48(y.c1) ‖ be48(y.c0)`; infinity is `0x40` followed by 191 zero bytes |
+| `Proof` | 384B | `A (96B) ‖ B (192B) ‖ C (96B)`; `A`, `B`, `C` MUST NOT be infinity (`ERR_INVALID_PROOF`) |
+| `VerificationKey` | `676 + 96·n_ic` B | `alpha (96B) ‖ beta (192B) ‖ gamma (192B) ‖ delta (192B) ‖ be32_u32(n_ic) ‖ IC[0..n_ic-1]` |
+| `PublicInputs` | `32·n` B | `be32(s_0) ‖ ... ‖ be32(s_{n-1})`; `n + 1 == n_ic` |
+
+**Normative Differences from BN254:**
+
+1. **Infinity flag:** All-zero bytes are NOT infinity on BLS12-381 and trap in
+   `soroban-env-host 29.0.1` with `Error(Crypto, InvalidInput)`. Infinity is
+   encoded with flag bit `0x40` in byte 0 and all remaining bytes zero.
+2. **Non-infinity flag bits:** Top 3 flag bits (`0xe0` of byte 0) MUST be unset
+   on finite points (`0x40` is reserved exclusively for infinity).
+3. **Silent scalar reduction:** Like BN254, `Bls12381Fr` and `bls12_381_g1_mul`
+   silently reduce scalars `>= r` modulo `r`. On-chain verifiers MUST reject
+   scalars `>= r` (`ERR_NON_CANONICAL_FIELD`) before constructing `Bls12381Fr`.
+4. **Soroban SDK types:** `Bls12381G1Affine` (96B), `Bls12381G2Affine` (192B),
+   `Bls12381Fr` (32B), `env.crypto().bls12_381().pairing_check(...)`.

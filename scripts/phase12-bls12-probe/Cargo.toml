@@ -1,0 +1,22 @@
+[package]
+name = "astrolabe-phase12-bls12-probe"
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+publish = false
+description = "Phase 12 ground-truth Soroban BLS12-381 host-behavior probe"
+
+[workspace]
+
+[lib]
+crate-type = ["rlib"]
+
+[dependencies]
+soroban-sdk = "=29.0.1"
+
+[dev-dependencies]
+soroban-sdk = { version = "=29.0.1", features = ["testutils"] }
+soroban-env-host = "=29.0.1"
+ark-bls12-381 = "0.5.0"
+ark-ec = "0.5.0"
+ark-ff = "0.5.0"
