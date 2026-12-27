@@ -629,7 +629,12 @@ impl StoredVkVerifierContract {
     }
 }
 
+pub mod bls12_381;
 pub mod templates;
+
+pub use bls12_381::{
+    verify_bls12_381_groth16_bytes, BLS12_381_INFINITY_FLAG, BLS12_381_P_BE, BLS12_381_R_BE,
+};
 
 #[cfg(any(not(target_family = "wasm"), feature = "stored-contract"))]
 pub use templates::{
