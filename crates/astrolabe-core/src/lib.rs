@@ -19,6 +19,7 @@
 
 extern crate alloc;
 
+pub mod bls12_381;
 mod canonical_json;
 mod curve;
 mod envelope;
@@ -33,6 +34,14 @@ mod uint256;
 
 use core::fmt;
 
+pub use bls12_381::{
+    decode_bls12_381_proof, decode_bls12_381_public_inputs, decode_bls12_381_vk,
+    encode_bls12_381_proof, encode_bls12_381_vk, is_bls12_381_infinity, validate_bls12_381_fp,
+    validate_bls12_381_fr, validate_bls12_381_g1, validate_bls12_381_g2, Bls12381Proof,
+    Bls12381VerificationKey, BLS12_381_CURVE_ID, BLS12_381_FLAG_MASK, BLS12_381_FP_BYTE_LEN,
+    BLS12_381_FR_BYTE_LEN, BLS12_381_G1_BYTE_LEN, BLS12_381_G2_BYTE_LEN, BLS12_381_INFINITY_FLAG,
+    BLS12_381_PROOF_BYTE_LEN, BLS12_381_P_BE, BLS12_381_R_BE, BLS12_381_VK_HEADER_BYTE_LEN,
+};
 pub use canonical_json::{parse_canonical_json, to_canonical_json};
 pub use curve::{decode_g1, decode_g2, encode_g1, encode_g2, G1, G1_BYTE_LEN, G2, G2_BYTE_LEN};
 pub use envelope::{

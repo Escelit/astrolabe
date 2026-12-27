@@ -18,4 +18,5 @@ export * from "./gnark.js";
 export * from "./noir.js";
 export * from "./risc0.js";
 export * from "./sp1.js";
+export * from "./bls12-381.js";
 export * from "./soroban.js";
