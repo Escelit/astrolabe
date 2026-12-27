@@ -88,6 +88,24 @@ pub enum ClaimStorageKey {
     Nullifier(BytesN<32>),
 }
 
+/// Typed persistent storage keys for [`ShieldedPoolContract`].
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum PoolStorageKey {
+    /// Tracks whether an input note nullifier has already been spent.
+    Nullifier(BytesN<32>),
+    /// Tracks whether an output note commitment has been inserted.
+    Commitment(BytesN<32>),
+}
+
+/// Typed persistent storage keys for [`SemaphoreContract`].
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum SemaphoreStorageKey {
+    /// Tracks whether a Semaphore nullifier hash has already been used.
+    NullifierHash(BytesN<32>),
+}
+
 /// Soroban contract template for private Merkle tree leaf membership verification.
 #[contract]
 pub struct MerkleMembershipContract;
@@ -440,5 +458,242 @@ impl NullifierClaimContract {
         env.storage()
             .persistent()
             .has(&ClaimStorageKey::Nullifier(nullifier))
+    }
+}
+
+/// Soroban contract template for a shielded note pool / confidential transfer verifier.
+///
+/// Public inputs (4 scalars, `n_ic = 5`): `[root, nullifier_hash, new_commitment, new_root]`.
+#[contract]
+pub struct ShieldedPoolContract;
+
+#[contractimpl]
+impl ShieldedPoolContract {
+    /// Initializes the pool with admin, verification key (`n_ic = 5`), and initial Merkle root.
+    pub fn initialize(
+        env: Env,
+        admin: Address,
+        vk: Bytes,
+        root: BytesN<32>,
+    ) -> Result<(), VerifierError> {
+        require_canonical_scalar(&root)?;
+        init_admin_and_vk(&env, &admin, &vk, 5)?;
+        env.storage().instance().set(&STORAGE_KEY_ROOT, &root);
+        Ok(())
+    }
+
+    /// Executes a shielded transition, verifying the Groth16 proof, rejecting spent nullifiers
+    /// and duplicate commitments, recording the new commitment, and advancing the pool root.
+    pub fn transact(
+        env: Env,
+        proof: BytesN<256>,
+        nullifier_hash: BytesN<32>,
+        new_commitment: BytesN<32>,
+        new_root: BytesN<32>,
+    ) -> Result<bool, VerifierError> {
+        require_canonical_scalar(&nullifier_hash)?;
+        require_canonical_scalar(&new_commitment)?;
+        require_canonical_scalar(&new_root)?;
+
+        let nullifier_key = PoolStorageKey::Nullifier(nullifier_hash.clone());
+        let commitment_key = PoolStorageKey::Commitment(new_commitment.clone());
+        if env.storage().persistent().has(&nullifier_key)
+            || env.storage().persistent().has(&commitment_key)
+        {
+            return Err(VerifierError::InvalidProof);
+        }
+
+        let vk = read_vk(&env)?;
+        let current_root: BytesN<32> = env
+            .storage()
+            .instance()
+            .get(&STORAGE_KEY_ROOT)
+            .ok_or(VerifierError::Unsupported)?;
+
+        let mut pub_inputs = Vec::new(&env);
+        pub_inputs.push_back(current_root);
+        pub_inputs.push_back(nullifier_hash);
+        pub_inputs.push_back(new_commitment);
+        pub_inputs.push_back(new_root.clone());
+
+        let valid = verify_groth16_bytes(&env, &vk, &proof, &pub_inputs)?;
+        if !valid {
+            return Err(VerifierError::InvalidProof);
+        }
+
+        env.storage().persistent().set(&nullifier_key, &true);
+        env.storage().persistent().set(&commitment_key, &true);
+        env.storage().instance().set(&STORAGE_KEY_ROOT, &new_root);
+
+        Ok(true)
+    }
+
+    /// Updates the pool Merkle root. Requires admin authorization.
+    pub fn set_root(env: Env, admin: Address, new_root: BytesN<32>) -> Result<(), VerifierError> {
+        require_admin(&env, &admin)?;
+        require_canonical_scalar(&new_root)?;
+        env.storage().instance().set(&STORAGE_KEY_ROOT, &new_root);
+        Ok(())
+    }
+
+    /// Updates the stored verification key (`n_ic = 5`). Requires admin authorization.
+    pub fn set_vk(env: Env, admin: Address, vk: Bytes) -> Result<(), VerifierError> {
+        update_vk_with_ic_len(&env, &admin, &vk, 5)
+    }
+
+    /// Returns the currently stored admin address.
+    pub fn get_admin(env: Env) -> Result<Address, VerifierError> {
+        read_admin(&env)
+    }
+
+    /// Transfers contract admin privileges to `new_admin`. Requires current admin authorization.
+    pub fn transfer_admin(
+        env: Env,
+        admin: Address,
+        new_admin: Address,
+    ) -> Result<(), VerifierError> {
+        transfer_admin_role(&env, &admin, &new_admin)
+    }
+
+    /// Returns the current pool Merkle root.
+    pub fn get_root(env: Env) -> Result<BytesN<32>, VerifierError> {
+        env.storage()
+            .instance()
+            .get(&STORAGE_KEY_ROOT)
+            .ok_or(VerifierError::Unsupported)
+    }
+
+    /// Returns the stored verification key.
+    pub fn get_vk(env: Env) -> Result<Bytes, VerifierError> {
+        read_vk(&env)
+    }
+
+    /// Returns `true` iff the specified input nullifier has already been spent.
+    pub fn is_nullifier_spent(env: Env, nullifier_hash: BytesN<32>) -> bool {
+        env.storage()
+            .persistent()
+            .has(&PoolStorageKey::Nullifier(nullifier_hash))
+    }
+
+    /// Returns `true` iff the specified output commitment has already been recorded.
+    pub fn has_commitment(env: Env, commitment: BytesN<32>) -> bool {
+        env.storage()
+            .persistent()
+            .has(&PoolStorageKey::Commitment(commitment))
+    }
+}
+
+/// Soroban contract template for Semaphore-style anonymous group signaling.
+///
+/// Public inputs (4 scalars, `n_ic = 5`):
+/// `[merkle_root, nullifier_hash, signal_hash, external_nullifier]`.
+#[contract]
+pub struct SemaphoreContract;
+
+#[contractimpl]
+impl SemaphoreContract {
+    /// Initializes the Semaphore group verifier with admin, verification key (`n_ic = 5`),
+    /// and initial group Merkle root.
+    pub fn initialize(
+        env: Env,
+        admin: Address,
+        vk: Bytes,
+        group_root: BytesN<32>,
+    ) -> Result<(), VerifierError> {
+        require_canonical_scalar(&group_root)?;
+        init_admin_and_vk(&env, &admin, &vk, 5)?;
+        env.storage().instance().set(&STORAGE_KEY_ROOT, &group_root);
+        Ok(())
+    }
+
+    /// Verifies a group membership signal proof and records its nullifier hash to prevent replay.
+    pub fn verify_signal(
+        env: Env,
+        proof: BytesN<256>,
+        nullifier_hash: BytesN<32>,
+        signal_hash: BytesN<32>,
+        external_nullifier: BytesN<32>,
+    ) -> Result<bool, VerifierError> {
+        require_canonical_scalar(&nullifier_hash)?;
+        require_canonical_scalar(&signal_hash)?;
+        require_canonical_scalar(&external_nullifier)?;
+
+        let nullifier_key = SemaphoreStorageKey::NullifierHash(nullifier_hash.clone());
+        if env.storage().persistent().has(&nullifier_key) {
+            return Err(VerifierError::InvalidProof);
+        }
+
+        let vk = read_vk(&env)?;
+        let group_root: BytesN<32> = env
+            .storage()
+            .instance()
+            .get(&STORAGE_KEY_ROOT)
+            .ok_or(VerifierError::Unsupported)?;
+
+        let mut pub_inputs = Vec::new(&env);
+        pub_inputs.push_back(group_root);
+        pub_inputs.push_back(nullifier_hash);
+        pub_inputs.push_back(signal_hash);
+        pub_inputs.push_back(external_nullifier);
+
+        let valid = verify_groth16_bytes(&env, &vk, &proof, &pub_inputs)?;
+        if !valid {
+            return Err(VerifierError::InvalidProof);
+        }
+
+        env.storage().persistent().set(&nullifier_key, &true);
+
+        Ok(true)
+    }
+
+    /// Updates the group Merkle root. Requires admin authorization.
+    pub fn set_group_root(
+        env: Env,
+        admin: Address,
+        group_root: BytesN<32>,
+    ) -> Result<(), VerifierError> {
+        require_admin(&env, &admin)?;
+        require_canonical_scalar(&group_root)?;
+        env.storage().instance().set(&STORAGE_KEY_ROOT, &group_root);
+        Ok(())
+    }
+
+    /// Updates the stored verification key (`n_ic = 5`). Requires admin authorization.
+    pub fn set_vk(env: Env, admin: Address, vk: Bytes) -> Result<(), VerifierError> {
+        update_vk_with_ic_len(&env, &admin, &vk, 5)
+    }
+
+    /// Returns the currently stored admin address.
+    pub fn get_admin(env: Env) -> Result<Address, VerifierError> {
+        read_admin(&env)
+    }
+
+    /// Transfers contract admin privileges to `new_admin`. Requires current admin authorization.
+    pub fn transfer_admin(
+        env: Env,
+        admin: Address,
+        new_admin: Address,
+    ) -> Result<(), VerifierError> {
+        transfer_admin_role(&env, &admin, &new_admin)
+    }
+
+    /// Returns the current group Merkle root.
+    pub fn get_group_root(env: Env) -> Result<BytesN<32>, VerifierError> {
+        env.storage()
+            .instance()
+            .get(&STORAGE_KEY_ROOT)
+            .ok_or(VerifierError::Unsupported)
+    }
+
+    /// Returns the stored verification key.
+    pub fn get_vk(env: Env) -> Result<Bytes, VerifierError> {
+        read_vk(&env)
+    }
+
+    /// Returns `true` iff the specified nullifier hash has already been used.
+    pub fn is_nullifier_used(env: Env, nullifier_hash: BytesN<32>) -> bool {
+        env.storage()
+            .persistent()
+            .has(&SemaphoreStorageKey::NullifierHash(nullifier_hash))
     }
 }

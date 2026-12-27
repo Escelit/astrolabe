@@ -2,8 +2,9 @@ use astrolabe_core::snarkjs::{parse_snarkjs_proof, parse_snarkjs_vk};
 use astrolabe_core::{encode_proof, encode_vk, G1, G2};
 use astrolabe_verifier::{
     MerkleMembershipContract, MerkleMembershipContractClient, NullifierClaimContract,
-    NullifierClaimContractClient, PrivateVoteContract, PrivateVoteContractClient, VerifierError,
-    BN254_R_BE,
+    NullifierClaimContractClient, PrivateVoteContract, PrivateVoteContractClient,
+    SemaphoreContract, SemaphoreContractClient, ShieldedPoolContract, ShieldedPoolContractClient,
+    VerifierError, BN254_R_BE,
 };
 use soroban_sdk::{
     crypto::bn254::{Bn254Fr, Bn254G1Affine},
@@ -338,4 +339,144 @@ fn test_templates_reject_wrong_ic_count_and_non_canonical_roots() {
         claim.try_set_claim_root(&admin, &non_canonical_scalar),
         Err(Ok(VerifierError::NonCanonicalField))
     );
+}
+
+#[test]
+fn test_shielded_pool_contract_lifecycle() {
+    let env = Env::default();
+    env.mock_all_auths();
+
+    let admin = Address::generate(&env);
+    let contract_id = env.register(ShieldedPoolContract, ());
+    let client = ShieldedPoolContractClient::new(&env, &contract_id);
+
+    let root_arr = [0x11u8; 32];
+    let nullifier_arr = [0x12u8; 32];
+    let commitment_arr = [0x13u8; 32];
+    let new_root_arr = [0x14u8; 32];
+
+    let (vk_bytes, proof_bytes) = build_valid_4_input_vk_and_proof(
+        &env,
+        &[root_arr, nullifier_arr, commitment_arr, new_root_arr],
+    );
+
+    let root = BytesN::from_array(&env, &root_arr);
+    let nullifier = BytesN::from_array(&env, &nullifier_arr);
+    let commitment = BytesN::from_array(&env, &commitment_arr);
+    let new_root = BytesN::from_array(&env, &new_root_arr);
+
+    client.initialize(&admin, &vk_bytes, &root);
+    assert_eq!(client.get_root(), root);
+    assert_eq!(client.get_vk(), vk_bytes);
+    assert!(!client.is_nullifier_spent(&nullifier));
+    assert!(!client.has_commitment(&commitment));
+
+    // Negative control: wrong new_root fails pairing check and leaves state unchanged
+    let bad_root = BytesN::from_array(&env, &[0x29u8; 32]);
+    assert_eq!(
+        client.try_transact(&proof_bytes, &nullifier, &commitment, &bad_root),
+        Err(Ok(VerifierError::InvalidProof))
+    );
+    assert_eq!(client.get_root(), root);
+    assert!(!client.is_nullifier_spent(&nullifier));
+
+    // Non-canonical scalar rejected
+    let non_canonical = BytesN::from_array(&env, &BN254_R_BE);
+    assert_eq!(
+        client.try_transact(&proof_bytes, &non_canonical, &commitment, &new_root),
+        Err(Ok(VerifierError::NonCanonicalField))
+    );
+
+    // Positive control: valid transaction succeeds and advances root
+    assert!(client.transact(&proof_bytes, &nullifier, &commitment, &new_root));
+    assert_eq!(client.get_root(), new_root);
+    assert!(client.is_nullifier_spent(&nullifier));
+    assert!(client.has_commitment(&commitment));
+
+    // Replay control: double-spend rejected
+    assert_eq!(
+        client.try_transact(&proof_bytes, &nullifier, &commitment, &new_root),
+        Err(Ok(VerifierError::InvalidProof))
+    );
+
+    // Admin controls: rotate root, VK, and transfer admin
+    let rotated_root = BytesN::from_array(&env, &[0x22u8; 32]);
+    client.set_root(&admin, &rotated_root);
+    assert_eq!(client.get_root(), rotated_root);
+    let new_admin = Address::generate(&env);
+    client.transfer_admin(&admin, &new_admin);
+    assert_eq!(client.get_admin(), new_admin);
+    assert_eq!(
+        client.try_set_vk(&admin, &vk_bytes),
+        Err(Ok(VerifierError::Unsupported))
+    );
+    client.set_vk(&new_admin, &vk_bytes);
+}
+
+#[test]
+fn test_semaphore_contract_lifecycle() {
+    let env = Env::default();
+    env.mock_all_auths();
+
+    let admin = Address::generate(&env);
+    let contract_id = env.register(SemaphoreContract, ());
+    let client = SemaphoreContractClient::new(&env, &contract_id);
+
+    let group_root_arr = [0x15u8; 32];
+    let nullifier_arr = [0x16u8; 32];
+    let signal_arr = [0x17u8; 32];
+    let ext_nullifier_arr = [0x18u8; 32];
+
+    let (vk_bytes, proof_bytes) = build_valid_4_input_vk_and_proof(
+        &env,
+        &[group_root_arr, nullifier_arr, signal_arr, ext_nullifier_arr],
+    );
+
+    let group_root = BytesN::from_array(&env, &group_root_arr);
+    let nullifier = BytesN::from_array(&env, &nullifier_arr);
+    let signal = BytesN::from_array(&env, &signal_arr);
+    let ext_nullifier = BytesN::from_array(&env, &ext_nullifier_arr);
+
+    client.initialize(&admin, &vk_bytes, &group_root);
+    assert_eq!(client.get_group_root(), group_root);
+    assert_eq!(client.get_vk(), vk_bytes);
+    assert!(!client.is_nullifier_used(&nullifier));
+
+    // Negative control: tampered signal rejected
+    let bad_signal = BytesN::from_array(&env, &[0x29u8; 32]);
+    assert_eq!(
+        client.try_verify_signal(&proof_bytes, &nullifier, &bad_signal, &ext_nullifier),
+        Err(Ok(VerifierError::InvalidProof))
+    );
+    assert!(!client.is_nullifier_used(&nullifier));
+
+    // Non-canonical scalar rejected
+    let non_canonical = BytesN::from_array(&env, &BN254_R_BE);
+    assert_eq!(
+        client.try_verify_signal(&proof_bytes, &nullifier, &non_canonical, &ext_nullifier),
+        Err(Ok(VerifierError::NonCanonicalField))
+    );
+
+    // Positive control: valid signal succeeds and records nullifier
+    assert!(client.verify_signal(&proof_bytes, &nullifier, &signal, &ext_nullifier));
+    assert!(client.is_nullifier_used(&nullifier));
+
+    // Replay control: reusing same nullifier hash rejected
+    assert_eq!(
+        client.try_verify_signal(&proof_bytes, &nullifier, &signal, &ext_nullifier),
+        Err(Ok(VerifierError::InvalidProof))
+    );
+
+    // Admin controls: rotate group root, VK, and transfer admin
+    let next_root = BytesN::from_array(&env, &[0x24u8; 32]);
+    client.set_group_root(&admin, &next_root);
+    assert_eq!(client.get_group_root(), next_root);
+    let new_admin = Address::generate(&env);
+    client.transfer_admin(&admin, &new_admin);
+    assert_eq!(client.get_admin(), new_admin);
+    assert_eq!(
+        client.try_set_group_root(&admin, &group_root),
+        Err(Ok(VerifierError::Unsupported))
+    );
+    client.set_vk(&new_admin, &vk_bytes);
 }

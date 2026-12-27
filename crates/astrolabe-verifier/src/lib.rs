@@ -635,4 +635,5 @@ pub mod templates;
 pub use templates::{
     MerkleMembershipContract, MerkleMembershipContractClient, NullifierClaimContract,
     NullifierClaimContractClient, PrivateVoteContract, PrivateVoteContractClient,
+    SemaphoreContract, SemaphoreContractClient, ShieldedPoolContract, ShieldedPoolContractClient,
 };

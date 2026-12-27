@@ -1033,3 +1033,40 @@ fn test_cli_export_and_verify_gnark_and_sp1() {
 
     let _ = std::fs::remove_dir_all(&temp_dir);
 }
+
+#[test]
+fn test_cli_gen_verifier_phase11_templates() {
+    let vk_path = get_fixture_path("square/verification_key.json");
+    let temp_dir = std::env::temp_dir().join("astrolabe_test_gen_phase11_templates");
+    let _ = std::fs::remove_dir_all(&temp_dir);
+
+    for (template, expected_type, expected_doc) in [
+        ("shielded-pool", "ShieldedPoolContract", "ShieldedPool"),
+        ("semaphore", "SemaphoreContract", "Semaphore"),
+    ] {
+        let out_dir = temp_dir.join(template);
+        let output = get_cli_bin()
+            .args([
+                "gen-verifier",
+                "--vk",
+                vk_path.to_str().unwrap(),
+                "--template",
+                template,
+                "--name",
+                "MyVerifier",
+                "--out",
+                out_dir.to_str().unwrap(),
+                "--force",
+            ])
+            .output()
+            .expect("Failed to execute gen-verifier");
+
+        assert!(output.status.success(), "template {template} failed");
+        let lib_rs = std::fs::read_to_string(out_dir.join("src/lib.rs")).expect("Missing lib.rs");
+        assert!(lib_rs.contains(expected_type));
+        let readme = std::fs::read_to_string(out_dir.join("README.md")).expect("Missing README.md");
+        assert!(readme.contains(expected_doc));
+    }
+
+    let _ = std::fs::remove_dir_all(&temp_dir);
+}
